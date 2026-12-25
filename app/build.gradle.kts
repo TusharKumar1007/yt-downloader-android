@@ -13,8 +13,8 @@ android {
         applicationId = "com.dragon.downloader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-stage1"
+        versionCode = 2
+        versionName = "0.2.0-stage2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -94,6 +94,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.ffmpeg.kit.audio)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

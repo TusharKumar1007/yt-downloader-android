@@ -2,7 +2,7 @@ package com.dragon.downloader.ui.navigation
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -11,17 +11,19 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.dragon.downloader.ui.screens.DiagnosticsScreen
-import com.dragon.downloader.ui.screens.HomeScreen
+import com.dragon.downloader.ui.screens.DownloadScreen
 import com.dragon.downloader.ui.screens.SettingsScreen
 import com.dragon.downloader.ui.viewmodel.MainViewModel
 
@@ -30,23 +32,46 @@ private enum class AppDestination(
     val label: String,
     val icon: ImageVector,
 ) {
-    Home("home", "Home", Icons.Rounded.Home),
+    Download("download", "Download", Icons.Rounded.Download),
     Diagnostics("diagnostics", "Diagnostics", Icons.Rounded.Science),
     Settings("settings", "Settings", Icons.Rounded.Settings),
 }
 
 @Composable
-fun DragonApp(viewModel: MainViewModel) {
+fun DragonApp(
+    viewModel: MainViewModel,
+    onRequestNotificationPermission: () -> Unit = {},
+) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: AppDestination.Home.route
+    val currentRoute = backStackEntry?.destination?.route ?: AppDestination.Download.route
 
     val pythonState by viewModel.pythonState.collectAsState()
     val metadataState by viewModel.metadataState.collectAsState()
+    val streamState by viewModel.streamState.collectAsState()
     val urlInput by viewModel.urlInput.collectAsState()
+    val diagnosticsUrl by viewModel.diagnosticsUrlInput.collectAsState()
+    val downloadMode by viewModel.downloadMode.collectAsState()
+    val selectedResolution by viewModel.selectedResolution.collectAsState()
+    val selectedAudioItag by viewModel.selectedAudioItag.collectAsState()
+    val downloadStatus by viewModel.downloadStatus.collectAsState()
     val darkTheme by viewModel.darkTheme.collectAsState()
     val developerMode by viewModel.developerMode.collectAsState()
     val logs by viewModel.logs.collectAsState()
+    val openDownloadTabSignal by viewModel.openDownloadTabSignal.collectAsState()
+
+    LaunchedEffect(openDownloadTabSignal) {
+        if (openDownloadTabSignal > 0 && currentRoute != AppDestination.Download.route) {
+            navController.navigate(AppDestination.Download.route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     Scaffold(
         bottomBar = {
@@ -72,31 +97,40 @@ fun DragonApp(viewModel: MainViewModel) {
     ) { innerPadding ->
         NavHost(
             navController = navController,
-            startDestination = AppDestination.Home.route,
+            startDestination = AppDestination.Download.route,
             modifier = Modifier.padding(innerPadding),
         ) {
-            composable(AppDestination.Home.route) {
-                HomeScreen(
-                    pythonState = pythonState,
-                    onOpenDiagnostics = {
-                        navController.navigate(AppDestination.Diagnostics.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
+            composable(AppDestination.Download.route) {
+                DownloadScreen(
+                    urlInput = urlInput,
+                    downloadMode = downloadMode,
+                    streamState = streamState,
+                    selectedResolution = selectedResolution,
+                    selectedAudioItag = selectedAudioItag,
+                    downloadStatus = downloadStatus,
+                    developerMode = developerMode,
+                    onUrlChange = viewModel::updateUrlInput,
+                    onFillSample = viewModel::fillDownloadSampleUrl,
+                    onModeChange = viewModel::setDownloadMode,
+                    onInspectStreams = viewModel::inspectStreams,
+                    onSelectResolution = viewModel::selectResolution,
+                    onSelectAudioItag = viewModel::selectAudioItag,
+                    onStartDownload = {
+                        onRequestNotificationPermission()
+                        viewModel.startDownload(context)
                     },
+                    onCancelDownload = { viewModel.cancelDownload(context) },
+                    onDismissResult = viewModel::dismissDownloadResult,
                 )
             }
             composable(AppDestination.Diagnostics.route) {
                 DiagnosticsScreen(
                     pythonState = pythonState,
                     metadataState = metadataState,
-                    urlInput = urlInput,
+                    urlInput = diagnosticsUrl,
                     developerMode = developerMode,
                     logs = logs,
-                    onUrlChange = viewModel::updateUrlInput,
+                    onUrlChange = viewModel::updateDiagnosticsUrl,
                     onResetSampleUrl = viewModel::resetSampleUrl,
                     onRunPing = viewModel::runPythonPing,
                     onFetchMetadata = viewModel::fetchVideoMetadata,

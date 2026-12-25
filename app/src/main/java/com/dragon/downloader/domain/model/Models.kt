@@ -21,6 +21,70 @@ data class VideoMetadata(
     val attempts: List<String>,
 )
 
+data class VideoStreamOption(
+    val itag: Int,
+    val resolution: String,
+    val fps: Int,
+    val sizeBytes: Long,
+    val progressive: Boolean,
+    val mime: String,
+)
+
+data class AudioStreamOption(
+    val itag: Int,
+    val abr: String,
+    val codec: String,
+    val sizeBytes: Long,
+    val ext: String,
+)
+
+data class StreamInfo(
+    val videoId: String,
+    val title: String,
+    val author: String,
+    val lengthSeconds: Int,
+    val views: Long,
+    val thumbnailUrl: String,
+    val clientUsed: String,
+    val videoOptions: List<VideoStreamOption>,
+    val audioOptions: List<AudioStreamOption>,
+)
+
+data class RawDownloadOutput(
+    val mode: String, // "mux" or "direct"
+    val title: String,
+    val resolution: String,
+    val videoPath: String,
+    val audioPath: String,
+    val outputName: String,
+    val ext: String,
+    val clientUsed: String,
+)
+
+data class CompletedDownload(
+    val title: String,
+    val displayName: String,
+    val qualityLabel: String,
+    val contentUri: String,
+    val mimeType: String,
+    val locationLabel: String,
+)
+
+enum class DownloadMode { VIDEO, AUDIO }
+
+sealed interface DownloadStatus {
+    data object Idle : DownloadStatus
+    data class Running(
+        val phase: String,
+        val progressPercent: Int, // -1 for indeterminate
+        val detail: String,
+        val title: String = "",
+    ) : DownloadStatus
+    data class Completed(val item: CompletedDownload) : DownloadStatus
+    data class Cancelled(val message: String = "Download cancelled.") : DownloadStatus
+    data class Failed(val error: AppError) : DownloadStatus
+}
+
 data class AppError(
     val userMessage: String,
     val errorType: String,

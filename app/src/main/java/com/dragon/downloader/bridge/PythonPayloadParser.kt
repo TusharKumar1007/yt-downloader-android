@@ -1,9 +1,13 @@
 package com.dragon.downloader.bridge
 
 import com.dragon.downloader.domain.model.AppError
+import com.dragon.downloader.domain.model.AudioStreamOption
 import com.dragon.downloader.domain.model.BridgeResult
 import com.dragon.downloader.domain.model.PythonStatus
+import com.dragon.downloader.domain.model.RawDownloadOutput
+import com.dragon.downloader.domain.model.StreamInfo
 import com.dragon.downloader.domain.model.VideoMetadata
+import com.dragon.downloader.domain.model.VideoStreamOption
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -63,6 +67,96 @@ object PythonPayloadParser {
             BridgeResult.Failure(
                 AppError(
                     userMessage = "Could not read video metadata response.",
+                    errorType = exc::class.java.simpleName,
+                    techDetails = rawJson,
+                )
+            )
+        }
+    }
+
+    fun parseStreamInfo(rawJson: String): BridgeResult<StreamInfo> {
+        return try {
+            val json = JSONObject(rawJson)
+            if (!json.optBoolean("ok", false)) {
+                return BridgeResult.Failure(parseError(json))
+            }
+            val videos = buildList {
+                val arr = json.optJSONArray("video_options") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        VideoStreamOption(
+                            itag = o.optInt("itag", 0),
+                            resolution = o.optString("resolution", ""),
+                            fps = o.optInt("fps", 0),
+                            sizeBytes = o.optLong("size_bytes", 0L),
+                            progressive = o.optBoolean("progressive", false),
+                            mime = o.optString("mime", "video/mp4"),
+                        )
+                    )
+                }
+            }
+            val audios = buildList {
+                val arr = json.optJSONArray("audio_options") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        AudioStreamOption(
+                            itag = o.optInt("itag", 0),
+                            abr = o.optString("abr", ""),
+                            codec = o.optString("codec", "mp4a"),
+                            sizeBytes = o.optLong("size_bytes", 0L),
+                            ext = o.optString("ext", "m4a"),
+                        )
+                    )
+                }
+            }
+            BridgeResult.Success(
+                StreamInfo(
+                    videoId = json.optString("video_id", ""),
+                    title = json.optString("title", "Untitled"),
+                    author = json.optString("author", "Unknown channel"),
+                    lengthSeconds = json.optInt("length_seconds", 0),
+                    views = json.optLong("views", 0L),
+                    thumbnailUrl = json.optString("thumbnail_url", ""),
+                    clientUsed = json.optString("client_used", "default"),
+                    videoOptions = videos,
+                    audioOptions = audios,
+                )
+            )
+        } catch (exc: Exception) {
+            BridgeResult.Failure(
+                AppError(
+                    userMessage = "Could not parse available stream options.",
+                    errorType = exc::class.java.simpleName,
+                    techDetails = rawJson,
+                )
+            )
+        }
+    }
+
+    fun parseRawDownload(rawJson: String): BridgeResult<RawDownloadOutput> {
+        return try {
+            val json = JSONObject(rawJson)
+            if (!json.optBoolean("ok", false)) {
+                return BridgeResult.Failure(parseError(json))
+            }
+            BridgeResult.Success(
+                RawDownloadOutput(
+                    mode = json.optString("mode", "direct"),
+                    title = json.optString("title", "media"),
+                    resolution = json.optString("resolution", ""),
+                    videoPath = json.optString("video_path", ""),
+                    audioPath = json.optString("audio_path", ""),
+                    outputName = json.optString("output_name", "media"),
+                    ext = json.optString("ext", "mp4"),
+                    clientUsed = json.optString("client_used", "default"),
+                )
+            )
+        } catch (exc: Exception) {
+            BridgeResult.Failure(
+                AppError(
+                    userMessage = "Could not read download result from Python.",
                     errorType = exc::class.java.simpleName,
                     techDetails = rawJson,
                 )

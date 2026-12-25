@@ -10,6 +10,7 @@ navigationCompose = "2.8.8"
 coroutines = "1.9.0"
 junit = "4.13.2"
 json = "20240303"
+ffmpegKitAudio = "8.1.9"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -31,6 +32,7 @@ kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 org-json = { group = "org.json", name = "json", version.ref = "json" }
+ffmpeg-kit-audio = { group = "dev.ffmpegkit-maintained", name = "ffmpeg-kit-audio", version.ref = "ffmpegKitAudio" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

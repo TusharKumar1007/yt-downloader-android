@@ -1,16 +1,22 @@
 package com.dragon.downloader.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dragon.downloader.bridge.ChaquopyPythonEngine
 import com.dragon.downloader.domain.model.BridgeResult
+import com.dragon.downloader.domain.model.DownloadMode
+import com.dragon.downloader.domain.model.DownloadStatus
 import com.dragon.downloader.domain.model.LogEntry
 import com.dragon.downloader.domain.model.PythonStatus
+import com.dragon.downloader.domain.model.StreamInfo
 import com.dragon.downloader.domain.model.UiState
 import com.dragon.downloader.domain.model.VideoMetadata
 import com.dragon.downloader.domain.repository.PythonEngine
 import com.dragon.downloader.logging.DevLogger
+import com.dragon.downloader.service.DownloadController
+import com.dragon.downloader.service.DownloadForegroundService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,8 +34,23 @@ class MainViewModel(
     private val _metadataState = MutableStateFlow<UiState<VideoMetadata>>(UiState.Idle)
     val metadataState: StateFlow<UiState<VideoMetadata>> = _metadataState.asStateFlow()
 
-    private val _urlInput = MutableStateFlow(SAMPLE_VIDEO_URL)
+    private val _streamState = MutableStateFlow<UiState<StreamInfo>>(UiState.Idle)
+    val streamState: StateFlow<UiState<StreamInfo>> = _streamState.asStateFlow()
+
+    private val _urlInput = MutableStateFlow("")
     val urlInput: StateFlow<String> = _urlInput.asStateFlow()
+
+    private val _diagnosticsUrlInput = MutableStateFlow(SAMPLE_VIDEO_URL)
+    val diagnosticsUrlInput: StateFlow<String> = _diagnosticsUrlInput.asStateFlow()
+
+    private val _downloadMode = MutableStateFlow(DownloadMode.VIDEO)
+    val downloadMode: StateFlow<DownloadMode> = _downloadMode.asStateFlow()
+
+    private val _selectedResolution = MutableStateFlow<String?>(null)
+    val selectedResolution: StateFlow<String?> = _selectedResolution.asStateFlow()
+
+    private val _selectedAudioItag = MutableStateFlow<Int?>(null)
+    val selectedAudioItag: StateFlow<Int?> = _selectedAudioItag.asStateFlow()
 
     private val _darkTheme = MutableStateFlow(true)
     val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
@@ -37,18 +58,59 @@ class MainViewModel(
     private val _developerMode = MutableStateFlow(false)
     val developerMode: StateFlow<Boolean> = _developerMode.asStateFlow()
 
+    private val _openDownloadTabSignal = MutableStateFlow(0)
+    val openDownloadTabSignal: StateFlow<Int> = _openDownloadTabSignal.asStateFlow()
+
+    val downloadStatus: StateFlow<DownloadStatus> = DownloadController.status
     val logs: StateFlow<List<LogEntry>> = DevLogger.entries
 
     init {
-        DevLogger.i(TAG, "Dragon Android Stage 1 initialized.")
+        DevLogger.i(TAG, "Dragon Android Stage 2 initialized.")
     }
 
     fun updateUrlInput(value: String) {
         _urlInput.value = value
+        if (_streamState.value is UiState.Success || _streamState.value is UiState.Error) {
+            _streamState.value = UiState.Idle
+            _selectedResolution.value = null
+            _selectedAudioItag.value = null
+        }
+    }
+
+    fun applySharedUrl(url: String) {
+        if (url.isBlank()) return
+        _urlInput.value = url
+        _streamState.value = UiState.Idle
+        _selectedResolution.value = null
+        _selectedAudioItag.value = null
+        DownloadController.resetIfFinished()
+        _openDownloadTabSignal.value += 1
+        DevLogger.i(TAG, "Received shared URL.")
+        inspectStreams()
+    }
+
+    fun updateDiagnosticsUrl(value: String) {
+        _diagnosticsUrlInput.value = value
     }
 
     fun resetSampleUrl() {
-        _urlInput.value = SAMPLE_VIDEO_URL
+        _diagnosticsUrlInput.value = SAMPLE_VIDEO_URL
+    }
+
+    fun fillDownloadSampleUrl() {
+        updateUrlInput(SAMPLE_VIDEO_URL)
+    }
+
+    fun setDownloadMode(mode: DownloadMode) {
+        _downloadMode.value = mode
+    }
+
+    fun selectResolution(resolution: String) {
+        _selectedResolution.value = resolution
+    }
+
+    fun selectAudioItag(itag: Int) {
+        _selectedAudioItag.value = itag
     }
 
     fun setDarkTheme(enabled: Boolean) {
@@ -61,6 +123,51 @@ class MainViewModel(
 
     fun clearLogs() {
         DevLogger.clear()
+    }
+
+    fun dismissDownloadResult() {
+        DownloadController.resetIfFinished()
+    }
+
+    fun inspectStreams() {
+        val url = _urlInput.value.trim()
+        if (url.isBlank() || _streamState.value is UiState.Loading) return
+        viewModelScope.launch {
+            _streamState.value = UiState.Loading("Fetching available qualities…")
+            when (val result = pythonEngine.inspectStreams(url)) {
+                is BridgeResult.Success -> {
+                    val info = result.data
+                    _selectedResolution.value =
+                        info.videoOptions.firstOrNull { it.resolution == "720p" }?.resolution
+                            ?: info.videoOptions.firstOrNull()?.resolution
+                    _selectedAudioItag.value = info.audioOptions.firstOrNull()?.itag
+                    _streamState.value = UiState.Success(info)
+                }
+
+                is BridgeResult.Failure -> _streamState.value = UiState.Error(result.error)
+            }
+        }
+    }
+
+    fun startDownload(context: Context) {
+        val url = _urlInput.value.trim()
+        if (url.isBlank()) return
+        val info = (_streamState.value as? UiState.Success)?.data
+        val mode = _downloadMode.value
+        val res = _selectedResolution.value ?: "720p"
+        val itag = _selectedAudioItag.value ?: 0
+        DownloadForegroundService.startDownload(
+            context = context.applicationContext,
+            url = url,
+            mode = mode,
+            resolution = res,
+            itag = itag,
+            titleHint = info?.title.orEmpty(),
+        )
+    }
+
+    fun cancelDownload(context: Context) {
+        DownloadForegroundService.cancelDownload(context.applicationContext)
     }
 
     fun runPythonPing() {
@@ -76,7 +183,7 @@ class MainViewModel(
 
     fun fetchVideoMetadata() {
         if (_metadataState.value is UiState.Loading) return
-        val url = _urlInput.value.trim()
+        val url = _diagnosticsUrlInput.value.trim()
         viewModelScope.launch {
             _metadataState.value = UiState.Loading("Contacting YouTube via pytubefix…")
             when (val result = pythonEngine.fetchMetadata(url)) {
@@ -88,7 +195,6 @@ class MainViewModel(
 
     companion object {
         private const val TAG = "DragonViewModel"
-        // Publicly accessible YouTube video ("Me at the zoo") for Stage 1 smoke testing.
         const val SAMPLE_VIDEO_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
     }
 }

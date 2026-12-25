@@ -7,13 +7,26 @@ import com.chaquo.python.android.AndroidPlatform
 import com.dragon.downloader.domain.model.AppError
 import com.dragon.downloader.domain.model.BridgeResult
 import com.dragon.downloader.domain.model.PythonStatus
+import com.dragon.downloader.domain.model.RawDownloadOutput
+import com.dragon.downloader.domain.model.StreamInfo
 import com.dragon.downloader.domain.model.VideoMetadata
+import com.dragon.downloader.domain.repository.DownloadProgressListener
 import com.dragon.downloader.domain.repository.PythonEngine
 import com.dragon.downloader.logging.DevLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** Callback object passed into Chaquopy Python download functions. */
+class ProgressBridgeCallback(
+    private val listener: DownloadProgressListener,
+) {
+    @Suppress("unused")
+    fun onProgress(phase: String, doneBytes: Long, totalBytes: Long, detail: String) {
+        listener.onProgress(phase, doneBytes, totalBytes, detail)
+    }
+}
 
 class ChaquopyPythonEngine(
     private val appContext: Context,
@@ -55,14 +68,14 @@ class ChaquopyPythonEngine(
         return@withContext try {
             DevLogger.d(TAG, "Invoking android_adapter.ping()")
             val raw = adapter.callAttr("ping").toString()
-            val parsed = PythonPayloadParser.parsePing(raw)
-            when (parsed) {
-                is BridgeResult.Success ->
-                    DevLogger.i(TAG, "Python ready: ${parsed.data.pythonVersion}, pytubefix ${parsed.data.pytubefixVersion}")
-                is BridgeResult.Failure ->
-                    DevLogger.w(TAG, "Ping failed (${parsed.error.errorType}): ${parsed.error.userMessage}")
+            PythonPayloadParser.parsePing(raw).also { parsed ->
+                when (parsed) {
+                    is BridgeResult.Success ->
+                        DevLogger.i(TAG, "Python ${parsed.data.pythonVersion}, pytubefix ${parsed.data.pytubefixVersion}")
+                    is BridgeResult.Failure ->
+                        DevLogger.w(TAG, "Ping failed (${parsed.error.errorType})")
+                }
             }
-            parsed
         } catch (exc: Exception) {
             DevLogger.e(TAG, "Exception during ping()", exc)
             BridgeResult.Failure(
@@ -84,18 +97,18 @@ class ChaquopyPythonEngine(
             return@withContext try {
                 DevLogger.i(TAG, "Fetching metadata via pytubefix…")
                 val raw = adapter.callAttr("fetch_metadata", videoUrl).toString()
-                val parsed = PythonPayloadParser.parseMetadata(raw)
-                when (parsed) {
-                    is BridgeResult.Success -> DevLogger.i(
-                        TAG,
-                        "Metadata OK via '${parsed.data.clientUsed}': ${parsed.data.title} (${parsed.data.streamCount} streams)"
-                    )
-                    is BridgeResult.Failure -> DevLogger.w(
-                        TAG,
-                        "Metadata failed (${parsed.error.errorType}): ${parsed.error.userMessage}"
-                    )
+                PythonPayloadParser.parseMetadata(raw).also { parsed ->
+                    when (parsed) {
+                        is BridgeResult.Success -> DevLogger.i(
+                            TAG,
+                            "Metadata OK via '${parsed.data.clientUsed}': ${parsed.data.title}"
+                        )
+                        is BridgeResult.Failure -> DevLogger.w(
+                            TAG,
+                            "Metadata failed (${parsed.error.errorType}): ${parsed.error.userMessage}"
+                        )
+                    }
                 }
-                parsed
             } catch (exc: Exception) {
                 DevLogger.e(TAG, "Exception during fetchMetadata()", exc)
                 BridgeResult.Failure(
@@ -107,6 +120,102 @@ class ChaquopyPythonEngine(
                 )
             }
         }
+
+    override suspend fun inspectStreams(videoUrl: String): BridgeResult<StreamInfo> =
+        withContext(Dispatchers.IO) {
+            val adapter = when (val result = getAdapter()) {
+                is BridgeResult.Success -> result.data
+                is BridgeResult.Failure -> return@withContext result
+            }
+            return@withContext try {
+                DevLogger.i(TAG, "Inspecting streams…")
+                val raw = adapter.callAttr("inspect_streams", videoUrl).toString()
+                PythonPayloadParser.parseStreamInfo(raw).also { parsed ->
+                    when (parsed) {
+                        is BridgeResult.Success -> DevLogger.i(
+                            TAG,
+                            "Found ${parsed.data.videoOptions.size} video, ${parsed.data.audioOptions.size} audio options (${parsed.data.clientUsed})"
+                        )
+                        is BridgeResult.Failure -> DevLogger.w(
+                            TAG,
+                            "Inspect failed (${parsed.error.errorType}): ${parsed.error.userMessage}"
+                        )
+                    }
+                }
+            } catch (exc: Exception) {
+                DevLogger.e(TAG, "Exception during inspectStreams()", exc)
+                BridgeResult.Failure(
+                    AppError(
+                        userMessage = "Could not inspect available qualities.",
+                        errorType = exc::class.java.simpleName,
+                        techDetails = exc.stackTraceToString(),
+                    )
+                )
+            }
+        }
+
+    override suspend fun downloadVideo(
+        videoUrl: String,
+        resolution: String,
+        outputDir: String,
+        listener: DownloadProgressListener,
+    ): BridgeResult<RawDownloadOutput> = withContext(Dispatchers.IO) {
+        val adapter = when (val result = getAdapter()) {
+            is BridgeResult.Success -> result.data
+            is BridgeResult.Failure -> return@withContext result
+        }
+        return@withContext try {
+            DevLogger.i(TAG, "Downloading video ($resolution)…")
+            val cb = ProgressBridgeCallback(listener)
+            val raw = adapter.callAttr("download_video", videoUrl, resolution, outputDir, cb).toString()
+            PythonPayloadParser.parseRawDownload(raw)
+        } catch (exc: Exception) {
+            DevLogger.e(TAG, "Exception during downloadVideo()", exc)
+            BridgeResult.Failure(
+                AppError(
+                    userMessage = "Video download failed unexpectedly.",
+                    errorType = exc::class.java.simpleName,
+                    techDetails = exc.stackTraceToString(),
+                )
+            )
+        }
+    }
+
+    override suspend fun downloadAudio(
+        videoUrl: String,
+        itag: Int,
+        outputDir: String,
+        listener: DownloadProgressListener,
+    ): BridgeResult<RawDownloadOutput> = withContext(Dispatchers.IO) {
+        val adapter = when (val result = getAdapter()) {
+            is BridgeResult.Success -> result.data
+            is BridgeResult.Failure -> return@withContext result
+        }
+        return@withContext try {
+            DevLogger.i(TAG, "Downloading audio (itag=$itag)…")
+            val cb = ProgressBridgeCallback(listener)
+            val raw = adapter.callAttr("download_audio", videoUrl, itag, outputDir, cb).toString()
+            PythonPayloadParser.parseRawDownload(raw)
+        } catch (exc: Exception) {
+            DevLogger.e(TAG, "Exception during downloadAudio()", exc)
+            BridgeResult.Failure(
+                AppError(
+                    userMessage = "Audio download failed unexpectedly.",
+                    errorType = exc::class.java.simpleName,
+                    techDetails = exc.stackTraceToString(),
+                )
+            )
+        }
+    }
+
+    override fun cancelActive() {
+        try {
+            adapterModule?.callAttr("cancel_active")
+            DevLogger.i(TAG, "Sent cancel signal to Python engine.")
+        } catch (exc: Exception) {
+            DevLogger.w(TAG, "Failed to signal Python cancel: ${exc.message}")
+        }
+    }
 
     companion object {
         private const val TAG = "DragonPythonBridge"
