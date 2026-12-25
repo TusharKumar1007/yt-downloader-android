@@ -26,5 +26,6 @@ interface PythonEngine {
         outputDir: String,
         listener: DownloadProgressListener,
     ): BridgeResult<RawDownloadOutput>
+    fun pauseActive()
     fun cancelActive()
 }

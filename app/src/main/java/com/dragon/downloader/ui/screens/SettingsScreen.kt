@@ -79,7 +79,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 InfoLine("Version", BuildConfig.VERSION_NAME)
-                InfoLine("Stage", "Stage 2 — Single Video & Audio Download")
+                InfoLine("Stage", "Stage 3 — Persistence, History & Resilience")
                 InfoLine("Muxer / Audio", "Native MediaMuxer (MP4) • FFmpegKit Audio (MP3)")
                 InfoLine("Architecture", "arm64-v8a (minSdk 24, targetSdk 35)")
                 InfoLine("Python Runtime", "Chaquopy 17.2.0 • Python 3.11 • pytubefix 11.5.0")

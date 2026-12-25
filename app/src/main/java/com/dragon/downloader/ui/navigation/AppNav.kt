@@ -3,6 +3,7 @@ package com.dragon.downloader.ui.navigation
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -24,6 +25,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.dragon.downloader.ui.screens.DiagnosticsScreen
 import com.dragon.downloader.ui.screens.DownloadScreen
+import com.dragon.downloader.ui.screens.HistoryScreen
 import com.dragon.downloader.ui.screens.SettingsScreen
 import com.dragon.downloader.ui.viewmodel.MainViewModel
 
@@ -33,6 +35,7 @@ private enum class AppDestination(
     val icon: ImageVector,
 ) {
     Download("download", "Download", Icons.Rounded.Download),
+    History("history", "History", Icons.Rounded.History),
     Diagnostics("diagnostics", "Diagnostics", Icons.Rounded.Science),
     Settings("settings", "Settings", Icons.Rounded.Settings),
 }
@@ -58,6 +61,8 @@ fun DragonApp(
     val downloadStatus by viewModel.downloadStatus.collectAsState()
     val darkTheme by viewModel.darkTheme.collectAsState()
     val developerMode by viewModel.developerMode.collectAsState()
+    val history by viewModel.history.collectAsState()
+    val isOnline by viewModel.isOnline.collectAsState()
     val logs by viewModel.logs.collectAsState()
     val openDownloadTabSignal by viewModel.openDownloadTabSignal.collectAsState()
 
@@ -109,6 +114,7 @@ fun DragonApp(
                     selectedAudioItag = selectedAudioItag,
                     downloadStatus = downloadStatus,
                     developerMode = developerMode,
+                    isOnline = isOnline,
                     onUrlChange = viewModel::updateUrlInput,
                     onFillSample = viewModel::fillDownloadSampleUrl,
                     onModeChange = viewModel::setDownloadMode,
@@ -119,8 +125,20 @@ fun DragonApp(
                         onRequestNotificationPermission()
                         viewModel.startDownload(context)
                     },
+                    onPauseDownload = { viewModel.pauseDownload(context) },
+                    onResumeDownload = {
+                        onRequestNotificationPermission()
+                        viewModel.resumeDownload(context)
+                    },
                     onCancelDownload = { viewModel.cancelDownload(context) },
                     onDismissResult = viewModel::dismissDownloadResult,
+                )
+            }
+            composable(AppDestination.History.route) {
+                HistoryScreen(
+                    history = history,
+                    onRemoveEntry = viewModel::removeHistoryEntry,
+                    onClearAll = viewModel::clearHistory,
                 )
             }
             composable(AppDestination.Diagnostics.route) {

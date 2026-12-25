@@ -22,6 +22,7 @@ import traceback
 import types
 from http.client import IncompleteRead
 from typing import Any
+import urllib.request
 from urllib.error import HTTPError, URLError
 
 from dragon_core.errors import CancelledError, DragonError
@@ -38,6 +39,11 @@ _METADATA_CLIENTS: tuple[str | None, ...] = (
 )
 
 _ACTIVE_CANCEL = threading.Event()
+_ACTIVE_PAUSE = threading.Event()
+
+
+class PausedError(DragonError):
+    """Raised when the user pauses an active HTTP download."""
 
 
 def _ensure_nodejs_stub() -> None:
@@ -122,17 +128,25 @@ def _safe_filesize(stream: Any) -> int:
 
 
 def cancel_active() -> None:
-    """Signal the active Python download to stop immediately."""
+    """Signal the active Python download to stop immediately and discard partial files."""
     _ACTIVE_CANCEL.set()
 
 
-def _reset_cancel() -> None:
+def pause_active() -> None:
+    """Signal the active Python download to pause cleanly, keeping partial files on disk."""
+    _ACTIVE_PAUSE.set()
+
+
+def _reset_flags() -> None:
     _ACTIVE_CANCEL.clear()
+    _ACTIVE_PAUSE.clear()
 
 
 def _check_cancel() -> None:
     if _ACTIVE_CANCEL.is_set():
         raise CancelledError("Download cancelled.")
+    if _ACTIVE_PAUSE.is_set():
+        raise PausedError("Download paused.")
 
 
 def _emit_progress(progress_cb: Any, phase: str, done: int, total: int, detail: str) -> None:
@@ -558,29 +572,122 @@ def _download_stream_with_retry(
     phase: str = "downloading_video",
     max_attempts: int = 2,
 ) -> str:
-    """Download a pytubefix stream with short retry for mobile TLS EOF / reset drops."""
+    """Download a pytubefix stream using HTTP Range resume support.
+
+    - Supports instant Pause/Resume from the exact byte offset using a `.part` file.
+    - Retries transient TLS EOF / reset drops without discarding already-saved bytes.
+    """
     dest = os.path.join(output_dir, filename)
+    part_path = f"{dest}.part"
+    expected_total = _safe_filesize(stream)
+
+    # Already finished in a previous run (e.g. video track finished before audio paused).
+    if os.path.isfile(dest) and (expected_total <= 0 or os.path.getsize(dest) >= expected_total):
+        _emit_progress(progress_cb, phase, expected_total, expected_total, "Already downloaded")
+        return dest
+
+    stream_url = getattr(stream, "url", None)
+    if not stream_url:
+        raise DragonError("Stream URL unavailable for download.")
+
+    chunk_size = 256 * 1024  # 256 KB
     last_exc: BaseException | None = None
+
     for attempt in range(1, max_attempts + 1):
         _check_cancel()
-        try:
-            stream.download(output_path=output_dir, filename=filename, max_retries=2)
-            _check_cancel()
+        existing_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        if expected_total > 0 and existing_bytes >= expected_total:
+            os.replace(part_path, dest)
             return dest
+
+        headers: dict[str, str] = {}
+        if existing_bytes > 0:
+            headers["Range"] = f"bytes={existing_bytes}-"
+
+        req = urllib.request.Request(stream_url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                status = getattr(resp, "status", 200)
+                if existing_bytes > 0 and status == 206:
+                    mode = "ab"
+                    done = existing_bytes
+                    # Parse exact total from Content-Range: bytes start-end/total
+                    content_range = resp.headers.get("Content-Range", "")
+                    if "/" in content_range:
+                        tail = content_range.rsplit("/", 1)[-1].strip()
+                        total = int(tail) if tail.isdigit() else expected_total
+                    else:
+                        total = expected_total
+                else:
+                    # Server ignored Range or fresh download -> start from byte 0.
+                    mode = "wb"
+                    existing_bytes = 0
+                    done = 0
+                    content_len = resp.headers.get("Content-Length")
+                    total = int(content_len) if (content_len and content_len.isdigit()) else expected_total
+
+                start_time = time.monotonic()
+                session_bytes = 0
+                last_emit = 0.0
+
+                with open(part_path, mode) as out_file:
+                    while True:
+                        _check_cancel()
+                        chunk = resp.read(chunk_size)
+                        if not chunk:
+                            break
+                        out_file.write(chunk)
+                        chunk_len = len(chunk)
+                        done += chunk_len
+                        session_bytes += chunk_len
+
+                        now = time.monotonic()
+                        if (now - last_emit) >= 0.12 or (total > 0 and done >= total):
+                            last_emit = now
+                            elapsed = now - start_time
+                            parts: list[str] = []
+                            if elapsed >= 0.25 and session_bytes > 0:
+                                speed = session_bytes / elapsed
+                                if speed > 0:
+                                    parts.append(_format_speed(speed))
+                                    if total > done:
+                                        parts.append(_format_eta((total - done) / speed))
+                            elif total > done:
+                                parts.append(f"{(total - done) / 1_000_000:.2f} MB left")
+                            _emit_progress(progress_cb, phase, done, total, " • ".join(parts))
+
+            # Verify completeness before promoting `.part` -> final path.
+            if total > 0 and done < total:
+                raise IncompleteRead(b"", total - done)
+            os.replace(part_path, dest)
+            return dest
+
+        except HTTPError as exc:
+            if exc.code == 416 and existing_bytes > 0:
+                if os.path.isfile(part_path):
+                    os.replace(part_path, dest)
+                    return dest
+            last_exc = exc
+            raise
+        except PausedError:
+            # Keep `.part` file intact for Resume.
+            raise
         except CancelledError:
+            if os.path.exists(part_path):
+                try:
+                    os.remove(part_path)
+                except OSError:
+                    pass
             raise
         except Exception as exc:
             last_exc = exc
-            if os.path.exists(dest):
-                try:
-                    os.remove(dest)
-                except OSError:
-                    pass
+            # Keep `.part` file so the retry resumes from the last written byte.
             if attempt < max_attempts and _is_transient_network_error(exc):
-                _emit_progress(progress_cb, phase, 0, _safe_filesize(stream), "Connection dropped, retrying…")
+                _emit_progress(progress_cb, phase, existing_bytes, expected_total, "Connection dropped, retrying…")
                 time.sleep(0.8 * attempt)
                 continue
             raise
+
     if last_exc is not None:
         raise last_exc
     raise DragonError("Stream download failed.")
@@ -662,7 +769,7 @@ def download_video(
     2. Fallback (Compatible): progressive MP4 / alternative client across clients.
     Returns JSON with `mode="mux"` (Kotlin runs `Mp4Muxer`) or `mode="direct"`.
     """
-    _reset_cancel()
+    _reset_flags()
     url = (video_url or "").strip()
     if not url or not _is_valid_youtube_url(url):
         return _json_error("Please enter a valid YouTube video URL.", "ValidationError")
@@ -779,6 +886,8 @@ def download_video(
                         "client_used": attempt_tag,
                     }
                 )
+            except PausedError:
+                return _json_error("Download paused.", "PausedError")
             except CancelledError:
                 return _json_error("Download cancelled.", "CancelledError")
             except AgeRestrictedError as exc:
@@ -845,7 +954,7 @@ def download_audio(
     progress_cb: Any = None,
 ) -> str:
     """Download native M4A/AAC audio stream directly to `output_dir`."""
-    _reset_cancel()
+    _reset_flags()
     url = (video_url or "").strip()
     if not url or not _is_valid_youtube_url(url):
         return _json_error("Please enter a valid YouTube video URL.", "ValidationError")
@@ -912,6 +1021,8 @@ def download_audio(
                     "client_used": label,
                 }
             )
+        except PausedError:
+            return _json_error("Download paused.", "PausedError")
         except CancelledError:
             return _json_error("Download cancelled.", "CancelledError")
         except AgeRestrictedError as exc:

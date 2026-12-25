@@ -70,6 +70,17 @@ data class CompletedDownload(
     val locationLabel: String,
 )
 
+data class HistoryEntry(
+    val id: String,
+    val title: String,
+    val displayName: String,
+    val qualityLabel: String,
+    val contentUri: String,
+    val mimeType: String,
+    val locationLabel: String,
+    val timestampMs: Long,
+)
+
 enum class DownloadMode { VIDEO, AUDIO }
 
 sealed interface DownloadStatus {
@@ -77,6 +88,13 @@ sealed interface DownloadStatus {
     data class Running(
         val phase: String,
         val progressPercent: Int, // -1 for indeterminate
+        val detail: String,
+        val title: String = "",
+        val canPause: Boolean = false,
+    ) : DownloadStatus
+    data class Paused(
+        val phase: String,
+        val progressPercent: Int,
         val detail: String,
         val title: String = "",
     ) : DownloadStatus

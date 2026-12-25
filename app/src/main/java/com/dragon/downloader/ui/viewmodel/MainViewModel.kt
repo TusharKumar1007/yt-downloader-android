@@ -5,9 +5,12 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dragon.downloader.bridge.ChaquopyPythonEngine
+import com.dragon.downloader.data.AppPreferences
+import com.dragon.downloader.data.NetworkMonitor
 import com.dragon.downloader.domain.model.BridgeResult
 import com.dragon.downloader.domain.model.DownloadMode
 import com.dragon.downloader.domain.model.DownloadStatus
+import com.dragon.downloader.domain.model.HistoryEntry
 import com.dragon.downloader.domain.model.LogEntry
 import com.dragon.downloader.domain.model.PythonStatus
 import com.dragon.downloader.domain.model.StreamInfo
@@ -26,6 +29,8 @@ class MainViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
 
+    private val prefs = AppPreferences(application.applicationContext)
+    private val networkMonitor = NetworkMonitor(application.applicationContext)
     private val pythonEngine: PythonEngine = ChaquopyPythonEngine(application.applicationContext)
 
     private val _pythonState = MutableStateFlow<UiState<PythonStatus>>(UiState.Idle)
@@ -43,7 +48,7 @@ class MainViewModel(
     private val _diagnosticsUrlInput = MutableStateFlow(SAMPLE_VIDEO_URL)
     val diagnosticsUrlInput: StateFlow<String> = _diagnosticsUrlInput.asStateFlow()
 
-    private val _downloadMode = MutableStateFlow(DownloadMode.VIDEO)
+    private val _downloadMode = MutableStateFlow(prefs.defaultMode)
     val downloadMode: StateFlow<DownloadMode> = _downloadMode.asStateFlow()
 
     private val _selectedResolution = MutableStateFlow<String?>(null)
@@ -52,20 +57,37 @@ class MainViewModel(
     private val _selectedAudioItag = MutableStateFlow<Int?>(null)
     val selectedAudioItag: StateFlow<Int?> = _selectedAudioItag.asStateFlow()
 
-    private val _darkTheme = MutableStateFlow(true)
+    private val _darkTheme = MutableStateFlow(prefs.darkTheme)
     val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
 
-    private val _developerMode = MutableStateFlow(false)
+    private val _developerMode = MutableStateFlow(prefs.developerMode)
     val developerMode: StateFlow<Boolean> = _developerMode.asStateFlow()
+
+    private val _history = MutableStateFlow(prefs.loadHistory())
+    val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
 
     private val _openDownloadTabSignal = MutableStateFlow(0)
     val openDownloadTabSignal: StateFlow<Int> = _openDownloadTabSignal.asStateFlow()
 
+    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
     val downloadStatus: StateFlow<DownloadStatus> = DownloadController.status
     val logs: StateFlow<List<LogEntry>> = DevLogger.entries
 
     init {
-        DevLogger.i(TAG, "Dragon Android Stage 2 initialized.")
+        networkMonitor.start()
+        viewModelScope.launch {
+            DownloadController.status.collect { status ->
+                if (status is DownloadStatus.Completed) {
+                    _history.value = prefs.addHistoryEntry(status.item)
+                }
+            }
+        }
+        DevLogger.i(TAG, "Dragon Android Stage 3 initialized.")
+    }
+
+    override fun onCleared() {
+        networkMonitor.stop()
+        super.onCleared()
     }
 
     fun updateUrlInput(value: String) {
@@ -103,6 +125,7 @@ class MainViewModel(
 
     fun setDownloadMode(mode: DownloadMode) {
         _downloadMode.value = mode
+        prefs.defaultMode = mode
     }
 
     fun selectResolution(resolution: String) {
@@ -115,10 +138,21 @@ class MainViewModel(
 
     fun setDarkTheme(enabled: Boolean) {
         _darkTheme.value = enabled
+        prefs.darkTheme = enabled
     }
 
     fun setDeveloperMode(enabled: Boolean) {
         _developerMode.value = enabled
+        prefs.developerMode = enabled
+    }
+
+    fun removeHistoryEntry(id: String) {
+        _history.value = prefs.removeHistoryEntry(id)
+    }
+
+    fun clearHistory() {
+        prefs.clearHistory()
+        _history.value = emptyList()
     }
 
     fun clearLogs() {
@@ -164,6 +198,14 @@ class MainViewModel(
             itag = itag,
             titleHint = info?.title.orEmpty(),
         )
+    }
+
+    fun pauseDownload(context: Context) {
+        DownloadForegroundService.pauseDownload(context.applicationContext)
+    }
+
+    fun resumeDownload(context: Context) {
+        DownloadForegroundService.resumeDownload(context.applicationContext)
     }
 
     fun cancelDownload(context: Context) {

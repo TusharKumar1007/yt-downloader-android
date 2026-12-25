@@ -208,6 +208,15 @@ class ChaquopyPythonEngine(
         }
     }
 
+    override fun pauseActive() {
+        try {
+            adapterModule?.callAttr("pause_active")
+            DevLogger.i(TAG, "Sent pause signal to Python engine.")
+        } catch (exc: Exception) {
+            DevLogger.w(TAG, "Failed to signal Python pause: ${exc.message}")
+        }
+    }
+
     override fun cancelActive() {
         try {
             adapterModule?.callAttr("cancel_active")
