@@ -26,10 +26,12 @@ object AudioConverter {
 
         val cmd = listOf(
             "-y",
+            "-threads", "0",
             "-i", inputFile.absolutePath,
             "-vn",
             "-c:a", "libmp3lame",
             "-b:a", bitrate,
+            "-compression_level", "7",
             outputFile.absolutePath,
         ).toTypedArray()
 

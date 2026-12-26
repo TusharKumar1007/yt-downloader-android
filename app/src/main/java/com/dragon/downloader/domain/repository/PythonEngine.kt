@@ -1,6 +1,7 @@
 package com.dragon.downloader.domain.repository
 
 import com.dragon.downloader.domain.model.BridgeResult
+import com.dragon.downloader.domain.model.PlaylistInfo
 import com.dragon.downloader.domain.model.PythonStatus
 import com.dragon.downloader.domain.model.RawDownloadOutput
 import com.dragon.downloader.domain.model.StreamInfo
@@ -13,6 +14,7 @@ fun interface DownloadProgressListener {
 interface PythonEngine {
     suspend fun ping(): BridgeResult<PythonStatus>
     suspend fun fetchMetadata(videoUrl: String): BridgeResult<VideoMetadata>
+    suspend fun fetchPlaylist(playlistUrl: String): BridgeResult<PlaylistInfo>
     suspend fun inspectStreams(videoUrl: String): BridgeResult<StreamInfo>
     suspend fun downloadVideo(
         videoUrl: String,

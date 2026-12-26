@@ -38,8 +38,23 @@ _METADATA_CLIENTS: tuple[str | None, ...] = (
     "WEB",
 )
 
+# Prioritize real MP4/206-Range clients (`default` / `ANDROID_VR`).
+# Note: `IOS` currently returns `200 OK` protobuf `sabr.malform` payloads instead of MP4 bytes.
+_DOWNLOAD_CLIENTS: tuple[str | None, ...] = (
+    None,
+    "ANDROID_VR",
+    None,
+    "ANDROID_VR",
+    "TV_SIMPLY",
+    "TV",
+    "MWEB",
+    "WEB",
+)
+
 _ACTIVE_CANCEL = threading.Event()
 _ACTIVE_PAUSE = threading.Event()
+_ACTIVE_RESP_LOCK = threading.Lock()
+_ACTIVE_RESP: Any = None
 
 
 class PausedError(DragonError):
@@ -127,19 +142,35 @@ def _safe_filesize(stream: Any) -> int:
         return 0
 
 
+def _close_active_resp() -> None:
+    """Close the active HTTP response socket so blocked read() returns immediately."""
+    global _ACTIVE_RESP
+    with _ACTIVE_RESP_LOCK:
+        resp = _ACTIVE_RESP
+        _ACTIVE_RESP = None
+    if resp is not None:
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+
 def cancel_active() -> None:
     """Signal the active Python download to stop immediately and discard partial files."""
     _ACTIVE_CANCEL.set()
+    _close_active_resp()
 
 
 def pause_active() -> None:
     """Signal the active Python download to pause cleanly, keeping partial files on disk."""
     _ACTIVE_PAUSE.set()
+    _close_active_resp()
 
 
 def _reset_flags() -> None:
     _ACTIVE_CANCEL.clear()
     _ACTIVE_PAUSE.clear()
+    _close_active_resp()
 
 
 def _check_cancel() -> None:
@@ -564,18 +595,24 @@ def _is_transient_network_error(exc: BaseException) -> bool:
     )
 
 
+_RANGE_SLICE_BYTES = 4 * 1024 * 1024   # 4 MB proven sweet spot (YouTube throttles >= ~10 MB ranges to 30-100 KB/s)
+_READ_CHUNK_BYTES = 256 * 1024          # 256 KB read1() for fast throughput; socket close handles instant Pause/Cancel
+
+
 def _download_stream_with_retry(
     stream: Any,
     output_dir: str,
     filename: str,
     progress_cb: Any = None,
     phase: str = "downloading_video",
-    max_attempts: int = 2,
+    max_attempts: int = 3,
 ) -> str:
-    """Download a pytubefix stream using HTTP Range resume support.
+    """Download a pytubefix stream using bounded HTTP `Range` slices from byte 0.
 
-    - Supports instant Pause/Resume from the exact byte offset using a `.part` file.
-    - Retries transient TLS EOF / reset drops without discarding already-saved bytes.
+    YouTube's CDN throttles single unbounded GET requests to ~30-60 KB/s, whereas
+    explicit bounded `Range: bytes=start-end` requests deliver full link speed
+    immediately (same technique used by browsers, yt-dlp, and NewPipe).
+    Also provides exact byte-offset Pause/Resume and per-slice retry on mobile drops.
     """
     dest = os.path.join(output_dir, filename)
     part_path = f"{dest}.part"
@@ -590,87 +627,141 @@ def _download_stream_with_retry(
     if not stream_url:
         raise DragonError("Stream URL unavailable for download.")
 
-    chunk_size = 256 * 1024  # 256 KB
-    last_exc: BaseException | None = None
+    global _ACTIVE_RESP
+    done = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+    total = expected_total
+    if total > 0 and done >= total:
+        os.replace(part_path, dest)
+        return dest
 
-    for attempt in range(1, max_attempts + 1):
+    speed_window_start = time.monotonic()
+    speed_window_bytes = 0
+    last_emit = 0.0
+    last_speed_bps = 0.0
+    slice_retries = 0
+    use_bounded_range = True
+
+    while True:
         _check_cancel()
-        existing_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-        if expected_total > 0 and existing_bytes >= expected_total:
-            os.replace(part_path, dest)
-            return dest
+        # Always trust exact on-disk size before issuing each Range slice.
+        done = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        if total > 0 and done >= total:
+            break
 
-        headers: dict[str, str] = {}
-        if existing_bytes > 0:
-            headers["Range"] = f"bytes={existing_bytes}-"
+        if use_bounded_range:
+            if total > 0:
+                range_end = min(done + _RANGE_SLICE_BYTES - 1, total - 1)
+            else:
+                range_end = done + _RANGE_SLICE_BYTES - 1
+            headers = {"Range": f"bytes={done}-{range_end}"}
+        else:
+            headers = {"Range": f"bytes={done}-"} if done > 0 else {}
 
         req = urllib.request.Request(stream_url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                status = getattr(resp, "status", 200)
-                if existing_bytes > 0 and status == 206:
-                    mode = "ab"
-                    done = existing_bytes
-                    # Parse exact total from Content-Range: bytes start-end/total
-                    content_range = resp.headers.get("Content-Range", "")
-                    if "/" in content_range:
-                        tail = content_range.rsplit("/", 1)[-1].strip()
-                        total = int(tail) if tail.isdigit() else expected_total
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                with _ACTIVE_RESP_LOCK:
+                    _ACTIVE_RESP = resp
+                try:
+                    status = getattr(resp, "status", 200)
+                    seek_offset: int | None = None
+                    if status == 206:
+                        # Parse exact start & total from Content-Range: bytes start-end/total
+                        range_start = done
+                        content_range = resp.headers.get("Content-Range", "")
+                        if content_range.lower().startswith("bytes "):
+                            spec = content_range[6:].strip()
+                            span, _, tail = spec.partition("/")
+                            if tail.strip().isdigit():
+                                total = int(tail.strip())
+                            start_str = span.split("-", 1)[0].strip()
+                            if start_str.isdigit():
+                                range_start = int(start_str)
+
+                        if range_start == 0:
+                            mode = "wb"
+                            done = 0
+                        elif range_start == done:
+                            mode = "ab"
+                        else:
+                            mode = "r+b" if os.path.isfile(part_path) else "wb"
+                            seek_offset = range_start
+                            done = range_start
                     else:
-                        total = expected_total
-                else:
-                    # Server ignored Range or fresh download -> start from byte 0.
-                    mode = "wb"
-                    existing_bytes = 0
-                    done = 0
-                    content_len = resp.headers.get("Content-Length")
-                    total = int(content_len) if (content_len and content_len.isdigit()) else expected_total
+                        # Server ignored Range and sent full file from byte 0.
+                        use_bounded_range = False
+                        mode = "wb"
+                        done = 0
+                        content_len = resp.headers.get("Content-Length")
+                        if content_len and content_len.isdigit():
+                            total = int(content_len)
 
-                start_time = time.monotonic()
-                session_bytes = 0
-                last_emit = 0.0
+                    slice_bytes = 0
+                    with open(part_path, mode) as out_file:
+                        if seek_offset is not None and mode == "r+b":
+                            out_file.seek(seek_offset)
+                        checked_magic = done > 0
+                        while True:
+                            _check_cancel()
+                            read_fn = getattr(resp, "read1", resp.read)
+                            chunk = read_fn(_READ_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            if not checked_magic:
+                                checked_magic = True
+                                if b"sabr.malform" in chunk[:64] or b"sabr" in chunk[:32].lower():
+                                    raise DragonError("Client returned malformed SABR stream instead of media.")
+                            out_file.write(chunk)
+                            chunk_len = len(chunk)
+                            done += chunk_len
+                            slice_bytes += chunk_len
+                            speed_window_bytes += chunk_len
 
-                with open(part_path, mode) as out_file:
-                    while True:
-                        _check_cancel()
-                        chunk = resp.read(chunk_size)
-                        if not chunk:
-                            break
-                        out_file.write(chunk)
-                        chunk_len = len(chunk)
-                        done += chunk_len
-                        session_bytes += chunk_len
+                            now = time.monotonic()
+                            elapsed = now - speed_window_start
+                            if elapsed >= 0.35 and speed_window_bytes > 0:
+                                instant_bps = speed_window_bytes / elapsed
+                                # Smooth exponential moving average so speed doesn't bounce on resets.
+                                last_speed_bps = (
+                                    instant_bps
+                                    if last_speed_bps <= 0
+                                    else (0.35 * instant_bps + 0.65 * last_speed_bps)
+                                )
+                                speed_window_start = now
+                                speed_window_bytes = 0
 
-                        now = time.monotonic()
-                        if (now - last_emit) >= 0.12 or (total > 0 and done >= total):
-                            last_emit = now
-                            elapsed = now - start_time
-                            parts: list[str] = []
-                            if elapsed >= 0.25 and session_bytes > 0:
-                                speed = session_bytes / elapsed
-                                if speed > 0:
-                                    parts.append(_format_speed(speed))
+                            if (now - last_emit) >= 0.2 or (total > 0 and done >= total):
+                                last_emit = now
+                                parts: list[str] = []
+                                if last_speed_bps > 0:
+                                    parts.append(_format_speed(last_speed_bps))
                                     if total > done:
-                                        parts.append(_format_eta((total - done) / speed))
-                            elif total > done:
-                                parts.append(f"{(total - done) / 1_000_000:.2f} MB left")
-                            _emit_progress(progress_cb, phase, done, total, " • ".join(parts))
+                                        parts.append(_format_eta((total - done) / last_speed_bps))
+                                elif total > done:
+                                    parts.append(f"{(total - done) / 1_000_000:.2f} MB left")
+                                _emit_progress(progress_cb, phase, done, total, " • ".join(parts))
+                        out_file.flush()
 
-            # Verify completeness before promoting `.part` -> final path.
-            if total > 0 and done < total:
-                raise IncompleteRead(b"", total - done)
-            os.replace(part_path, dest)
-            return dest
+                    # Successful slice resets retry counter.
+                    slice_retries = 0
+                    # If server sent 200 (full body) or slice returned no bytes, we're done.
+                    if not use_bounded_range or slice_bytes == 0:
+                        break
+                finally:
+                    with _ACTIVE_RESP_LOCK:
+                        if _ACTIVE_RESP is resp:
+                            _ACTIVE_RESP = None
 
         except HTTPError as exc:
-            if exc.code == 416 and existing_bytes > 0:
-                if os.path.isfile(part_path):
-                    os.replace(part_path, dest)
-                    return dest
-            last_exc = exc
+            if exc.code == 416 and done > 0:
+                # Already reached EOF of stream.
+                break
+            if exc.code == 403 and use_bounded_range and done == 0:
+                # Fallback once to unbounded only if this specific edge rejects Range at 0.
+                use_bounded_range = False
+                continue
             raise
         except PausedError:
-            # Keep `.part` file intact for Resume.
             raise
         except CancelledError:
             if os.path.exists(part_path):
@@ -680,17 +771,38 @@ def _download_stream_with_retry(
                     pass
             raise
         except Exception as exc:
-            last_exc = exc
-            # Keep `.part` file so the retry resumes from the last written byte.
-            if attempt < max_attempts and _is_transient_network_error(exc):
-                _emit_progress(progress_cb, phase, existing_bytes, expected_total, "Connection dropped, retrying…")
-                time.sleep(0.8 * attempt)
+            if _ACTIVE_CANCEL.is_set():
+                if os.path.exists(part_path):
+                    try:
+                        os.remove(part_path)
+                    except OSError:
+                        pass
+                raise CancelledError("Download cancelled.") from exc
+            if _ACTIVE_PAUSE.is_set():
+                raise PausedError("Download paused.") from exc
+
+            # Refresh `done` from disk so retry resumes from the exact saved byte.
+            done = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            slice_retries += 1
+            if slice_retries <= max_attempts and _is_transient_network_error(exc):
+                _emit_progress(
+                    progress_cb,
+                    phase,
+                    done,
+                    total,
+                    f"Reconnecting ({slice_retries}/{max_attempts})…",
+                )
+                time.sleep(0.5 * slice_retries)
                 continue
             raise
 
-    if last_exc is not None:
-        raise last_exc
-    raise DragonError("Stream download failed.")
+    _check_cancel()
+    if total > 0 and done < total and (total - done) > max(4096, int(total * 0.001)):
+        raise IncompleteRead(b"", total - done)
+    if not os.path.isfile(part_path):
+        raise DragonError("Downloaded file missing.")
+    os.replace(part_path, dest)
+    return dest
 
 
 def _is_h264_mp4(stream: Any) -> bool:
@@ -805,7 +917,7 @@ def download_video(
                 "MP4 primary failed — trying H.264 adaptive fallback…",
             )
 
-        for client in _METADATA_CLIENTS:
+        for client in _DOWNLOAD_CLIENTS:
             label = client or "default"
             attempt_tag = f"{strategy_name}/{label}"
             try:
@@ -834,6 +946,7 @@ def download_video(
 
                 title = sanitize_title(yt.title) or "video"
                 actual_res = getattr(video_stream, "resolution", res) or res
+                _emit_progress(progress_cb, "title", 0, 0, title)
 
                 if audio_stream is None:
                     video_filename = "progressive.mp4"
@@ -974,7 +1087,7 @@ def download_audio(
     attempts: list[str] = []
     last_error: BaseException | None = None
 
-    for client in _METADATA_CLIENTS:
+    for client in _DOWNLOAD_CLIENTS:
         label = client or "default"
         try:
             _check_cancel()
@@ -1003,6 +1116,7 @@ def download_audio(
 
             title = sanitize_title(yt.title) or "audio"
             abr = getattr(stream, "abr", "") or "audio"
+            _emit_progress(progress_cb, "title", 0, 0, title)
             src_ext = (getattr(stream, "mime_type", "audio/mp4") or "audio/mp4").split("/")[-1]
             audio_filename = f"audio_temp.{src_ext}"
             audio_path = _download_stream_with_retry(
@@ -1080,3 +1194,196 @@ def download_audio(
         last_error.__class__.__name__ if last_error else "DownloadError",
         f"Attempts: {summary}\nLast error: {last_error}",
     )
+
+
+_WATCH_RE = __import__("re").compile(r"(?:v=|youtu\.be/)([0-9A-Za-z_-]{11})")
+
+
+def _extract_playlist_title(raw_item: Any) -> str:
+    if not isinstance(raw_item, dict):
+        return ""
+    if "richItemRenderer" in raw_item and isinstance(raw_item["richItemRenderer"], dict):
+        inner = raw_item["richItemRenderer"].get("content")
+        if isinstance(inner, dict):
+            found = _extract_playlist_title(inner)
+            if found:
+                return found
+    for key in (
+        "playlistVideoRenderer",
+        "playlistPanelVideoRenderer",
+        "gridVideoRenderer",
+        "videoRenderer",
+        "compactVideoRenderer",
+    ):
+        renderer = raw_item.get(key)
+        if not isinstance(renderer, dict):
+            continue
+        title_obj = renderer.get("title")
+        if isinstance(title_obj, dict):
+            simple = title_obj.get("simpleText")
+            if simple:
+                return str(simple).strip()
+            runs = title_obj.get("runs")
+            if isinstance(runs, list) and runs:
+                text = "".join(str(r.get("text", "")) for r in runs if isinstance(r, dict)).strip()
+                if text:
+                    return text
+        elif isinstance(title_obj, str) and title_obj.strip():
+            return title_obj.strip()
+    lockup = raw_item.get("lockupViewModel")
+    if isinstance(lockup, dict):
+        content = (
+            lockup.get("metadata", {})
+            .get("lockupMetadataViewModel", {})
+            .get("title", {})
+            .get("content")
+        )
+        if content:
+            return str(content).strip()
+    return ""
+
+
+def _record_playlist_titles(items: Any, title_map: dict[str, str]) -> None:
+    if not isinstance(items, list):
+        return
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        if "richItemRenderer" in raw and isinstance(raw["richItemRenderer"], dict):
+            inner = raw["richItemRenderer"].get("content")
+            if isinstance(inner, dict):
+                _record_playlist_titles([inner], title_map)
+                continue
+        if "itemSectionRenderer" in raw and isinstance(raw["itemSectionRenderer"], dict):
+            nested = raw["itemSectionRenderer"].get("contents")
+            if isinstance(nested, list):
+                _record_playlist_titles(nested, title_map)
+                continue
+        vid = None
+        for key in (
+            "playlistVideoRenderer",
+            "playlistPanelVideoRenderer",
+            "gridVideoRenderer",
+            "videoRenderer",
+            "compactVideoRenderer",
+        ):
+            renderer = raw.get(key)
+            if isinstance(renderer, dict) and renderer.get("videoId"):
+                vid = str(renderer["videoId"])
+                break
+        if vid is None:
+            lockup = raw.get("lockupViewModel")
+            if isinstance(lockup, dict) and lockup.get("contentId"):
+                vid = str(lockup["contentId"])
+        if vid and vid not in title_map:
+            title = _extract_playlist_title(raw)
+            if title:
+                title_map[vid] = title
+
+
+def _walk_playlist_titles(node: Any, title_map: dict[str, str]) -> None:
+    if isinstance(node, dict):
+        if any(
+            k in node
+            for k in (
+                "playlistVideoRenderer",
+                "playlistPanelVideoRenderer",
+                "videoRenderer",
+                "gridVideoRenderer",
+                "lockupViewModel",
+            )
+        ):
+            _record_playlist_titles([node], title_map)
+        for val in node.values():
+            if isinstance(val, (dict, list)):
+                _walk_playlist_titles(val, title_map)
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, (dict, list)):
+                _walk_playlist_titles(item, title_map)
+
+
+def fetch_playlist_entries(playlist_url: str) -> str:
+    """Fetch public YouTube playlist entries with titles (pure pytubefix, no Selenium).
+
+    Adapted from desktop yt-cli-downloader v2.0.0 `core/playlist.py`.
+    """
+    url = (playlist_url or "").strip()
+    if not url or ("list=" not in url and "/playlist" not in url):
+        return _json_error(
+            "That doesn't look like a playlist link. Paste a URL containing list=.",
+            "ValidationError",
+        )
+
+    try:
+        _ensure_nodejs_stub()
+        from pytubefix import Playlist
+
+        playlist = Playlist(url)
+        playlist_id = str(getattr(playlist, "playlist_id", "") or "")
+
+        title_map: dict[str, str] = {}
+        orig_extract_videos = getattr(playlist, "_extract_videos", None)
+        if callable(orig_extract_videos):
+            def _capturing_extract_videos(raw_json, context=None):
+                try:
+                    data = raw_json if isinstance(raw_json, dict) else json.loads(raw_json)
+                    _walk_playlist_titles(data, title_map)
+                except Exception:
+                    pass
+                return orig_extract_videos(raw_json, context)
+
+            playlist._extract_videos = _capturing_extract_videos  # type: ignore[method-assign]
+
+        orig_extract_ids = getattr(playlist, "_extract_ids", None)
+        if callable(orig_extract_ids):
+            def _capturing_extract_ids(videos):
+                _record_playlist_titles(videos, title_map)
+                return orig_extract_ids(videos)
+
+            playlist._extract_ids = _capturing_extract_ids  # type: ignore[method-assign]
+
+        seen: set[str] = set()
+        entries: list[dict[str, str]] = []
+        for raw_url in playlist.video_urls:
+            match = _WATCH_RE.search(str(raw_url))
+            if not match:
+                continue
+            vid = match.group(1)
+            watch = f"https://www.youtube.com/watch?v={vid}"
+            if watch in seen:
+                continue
+            seen.add(watch)
+            entries.append(
+                {
+                    "video_id": vid,
+                    "url": watch,
+                    "title": title_map.get(vid, "") or f"Video {vid}",
+                }
+            )
+
+        if not entries:
+            return _json_error(
+                "No videos found in this playlist. Make sure it is public.",
+                "EmptyPlaylist",
+            )
+
+        playlist_title = ""
+        try:
+            playlist_title = sanitize_title(playlist.title) or ""
+        except Exception:
+            playlist_title = ""
+
+        return _json_ok(
+            {
+                "playlist_id": playlist_id,
+                "title": playlist_title or "YouTube Playlist",
+                "entries": entries,
+            }
+        )
+    except Exception as exc:
+        return _json_error(
+            "Could not load this playlist. Check your connection and confirm the playlist is public.",
+            exc.__class__.__name__,
+            traceback.format_exc(),
+        )

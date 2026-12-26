@@ -6,6 +6,7 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.dragon.downloader.domain.model.AppError
 import com.dragon.downloader.domain.model.BridgeResult
+import com.dragon.downloader.domain.model.PlaylistInfo
 import com.dragon.downloader.domain.model.PythonStatus
 import com.dragon.downloader.domain.model.RawDownloadOutput
 import com.dragon.downloader.domain.model.StreamInfo
@@ -33,6 +34,7 @@ class ChaquopyPythonEngine(
 ) : PythonEngine {
 
     private val initMutex = Mutex()
+    private val downloadMutex = Mutex()
 
     @Volatile
     private var adapterModule: PyObject? = null
@@ -121,6 +123,39 @@ class ChaquopyPythonEngine(
             }
         }
 
+    override suspend fun fetchPlaylist(playlistUrl: String): BridgeResult<PlaylistInfo> =
+        withContext(Dispatchers.IO) {
+            val adapter = when (val result = getAdapter()) {
+                is BridgeResult.Success -> result.data
+                is BridgeResult.Failure -> return@withContext result
+            }
+            return@withContext try {
+                DevLogger.i(TAG, "Loading playlist entries…")
+                val raw = adapter.callAttr("fetch_playlist_entries", playlistUrl).toString()
+                PythonPayloadParser.parsePlaylist(raw).also { parsed ->
+                    when (parsed) {
+                        is BridgeResult.Success -> DevLogger.i(
+                            TAG,
+                            "Loaded playlist '${parsed.data.title}' (${parsed.data.entries.size} videos)"
+                        )
+                        is BridgeResult.Failure -> DevLogger.w(
+                            TAG,
+                            "Playlist failed (${parsed.error.errorType}): ${parsed.error.userMessage}"
+                        )
+                    }
+                }
+            } catch (exc: Exception) {
+                DevLogger.e(TAG, "Exception during fetchPlaylist()", exc)
+                BridgeResult.Failure(
+                    AppError(
+                        userMessage = "Could not load playlist entries.",
+                        errorType = exc::class.java.simpleName,
+                        techDetails = exc.stackTraceToString(),
+                    )
+                )
+            }
+        }
+
     override suspend fun inspectStreams(videoUrl: String): BridgeResult<StreamInfo> =
         withContext(Dispatchers.IO) {
             val adapter = when (val result = getAdapter()) {
@@ -164,20 +199,22 @@ class ChaquopyPythonEngine(
             is BridgeResult.Success -> result.data
             is BridgeResult.Failure -> return@withContext result
         }
-        return@withContext try {
-            DevLogger.i(TAG, "Downloading video ($resolution)…")
-            val cb = ProgressBridgeCallback(listener)
-            val raw = adapter.callAttr("download_video", videoUrl, resolution, outputDir, cb).toString()
-            PythonPayloadParser.parseRawDownload(raw)
-        } catch (exc: Exception) {
-            DevLogger.e(TAG, "Exception during downloadVideo()", exc)
-            BridgeResult.Failure(
-                AppError(
-                    userMessage = "Video download failed unexpectedly.",
-                    errorType = exc::class.java.simpleName,
-                    techDetails = exc.stackTraceToString(),
+        downloadMutex.withLock {
+            try {
+                DevLogger.i(TAG, "Downloading video ($resolution)…")
+                val cb = ProgressBridgeCallback(listener)
+                val raw = adapter.callAttr("download_video", videoUrl, resolution, outputDir, cb).toString()
+                PythonPayloadParser.parseRawDownload(raw)
+            } catch (exc: Exception) {
+                DevLogger.e(TAG, "Exception during downloadVideo()", exc)
+                BridgeResult.Failure(
+                    AppError(
+                        userMessage = "Video download failed unexpectedly.",
+                        errorType = exc::class.java.simpleName,
+                        techDetails = exc.stackTraceToString(),
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -191,26 +228,37 @@ class ChaquopyPythonEngine(
             is BridgeResult.Success -> result.data
             is BridgeResult.Failure -> return@withContext result
         }
-        return@withContext try {
-            DevLogger.i(TAG, "Downloading audio (itag=$itag)…")
-            val cb = ProgressBridgeCallback(listener)
-            val raw = adapter.callAttr("download_audio", videoUrl, itag, outputDir, cb).toString()
-            PythonPayloadParser.parseRawDownload(raw)
-        } catch (exc: Exception) {
-            DevLogger.e(TAG, "Exception during downloadAudio()", exc)
-            BridgeResult.Failure(
-                AppError(
-                    userMessage = "Audio download failed unexpectedly.",
-                    errorType = exc::class.java.simpleName,
-                    techDetails = exc.stackTraceToString(),
+        downloadMutex.withLock {
+            try {
+                DevLogger.i(TAG, "Downloading audio (itag=$itag)…")
+                val cb = ProgressBridgeCallback(listener)
+                val raw = adapter.callAttr("download_audio", videoUrl, itag, outputDir, cb).toString()
+                PythonPayloadParser.parseRawDownload(raw)
+            } catch (exc: Exception) {
+                DevLogger.e(TAG, "Exception during downloadAudio()", exc)
+                BridgeResult.Failure(
+                    AppError(
+                        userMessage = "Audio download failed unexpectedly.",
+                        errorType = exc::class.java.simpleName,
+                        techDetails = exc.stackTraceToString(),
+                    )
                 )
-            )
+            }
         }
     }
 
     override fun pauseActive() {
         try {
-            adapterModule?.callAttr("pause_active")
+            val module = adapterModule ?: if (Python.isStarted()) {
+                Python.getInstance().getModule("android_adapter").also { adapterModule = it }
+            } else {
+                null
+            }
+            if (module == null) {
+                DevLogger.w(TAG, "pauseActive(): Python not started yet.")
+                return
+            }
+            module.callAttr("pause_active")
             DevLogger.i(TAG, "Sent pause signal to Python engine.")
         } catch (exc: Exception) {
             DevLogger.w(TAG, "Failed to signal Python pause: ${exc.message}")
@@ -219,7 +267,16 @@ class ChaquopyPythonEngine(
 
     override fun cancelActive() {
         try {
-            adapterModule?.callAttr("cancel_active")
+            val module = adapterModule ?: if (Python.isStarted()) {
+                Python.getInstance().getModule("android_adapter").also { adapterModule = it }
+            } else {
+                null
+            }
+            if (module == null) {
+                DevLogger.w(TAG, "cancelActive(): Python not started yet.")
+                return
+            }
+            module.callAttr("cancel_active")
             DevLogger.i(TAG, "Sent cancel signal to Python engine.")
         } catch (exc: Exception) {
             DevLogger.w(TAG, "Failed to signal Python cancel: ${exc.message}")

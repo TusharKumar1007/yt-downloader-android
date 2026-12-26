@@ -1,11 +1,12 @@
 package com.dragon.downloader.ui.navigation
 
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -26,6 +27,7 @@ import androidx.navigation.compose.rememberNavController
 import com.dragon.downloader.ui.screens.DiagnosticsScreen
 import com.dragon.downloader.ui.screens.DownloadScreen
 import com.dragon.downloader.ui.screens.HistoryScreen
+import com.dragon.downloader.ui.screens.QueueScreen
 import com.dragon.downloader.ui.screens.SettingsScreen
 import com.dragon.downloader.ui.viewmodel.MainViewModel
 
@@ -35,8 +37,9 @@ private enum class AppDestination(
     val icon: ImageVector,
 ) {
     Download("download", "Download", Icons.Rounded.Download),
+    Queue("queue", "Queue", Icons.AutoMirrored.Rounded.PlaylistPlay),
     History("history", "History", Icons.Rounded.History),
-    Diagnostics("diagnostics", "Diagnostics", Icons.Rounded.Science),
+    Diagnostics("diagnostics", "Diag", Icons.Rounded.Science),
     Settings("settings", "Settings", Icons.Rounded.Settings),
 }
 
@@ -64,11 +67,33 @@ fun DragonApp(
     val history by viewModel.history.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
     val logs by viewModel.logs.collectAsState()
+    val playlistUrl by viewModel.playlistUrl.collectAsState()
+    val playlistState by viewModel.playlistState.collectAsState()
+    val selectedPlaylistIds by viewModel.selectedPlaylistIds.collectAsState()
+    val batchText by viewModel.batchText.collectAsState()
+    val queueMode by viewModel.queueMode.collectAsState()
+    val queueResolution by viewModel.queueResolution.collectAsState()
+    val queueItems by viewModel.queueItems.collectAsState()
+    val isQueueRunning by viewModel.isQueueRunning.collectAsState()
+    val queueSummary by viewModel.queueSummary.collectAsState()
     val openDownloadTabSignal by viewModel.openDownloadTabSignal.collectAsState()
+    val openQueueTabSignal by viewModel.openQueueTabSignal.collectAsState()
 
     LaunchedEffect(openDownloadTabSignal) {
         if (openDownloadTabSignal > 0 && currentRoute != AppDestination.Download.route) {
             navController.navigate(AppDestination.Download.route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    LaunchedEffect(openQueueTabSignal) {
+        if (openQueueTabSignal > 0 && currentRoute != AppDestination.Queue.route) {
+            navController.navigate(AppDestination.Queue.route) {
                 popUpTo(navController.graph.findStartDestination().id) {
                     saveState = true
                 }
@@ -132,6 +157,41 @@ fun DragonApp(
                     },
                     onCancelDownload = { viewModel.cancelDownload(context) },
                     onDismissResult = viewModel::dismissDownloadResult,
+                )
+            }
+            composable(AppDestination.Queue.route) {
+                QueueScreen(
+                    playlistUrl = playlistUrl,
+                    playlistState = playlistState,
+                    selectedPlaylistIds = selectedPlaylistIds,
+                    batchText = batchText,
+                    queueMode = queueMode,
+                    queueResolution = queueResolution,
+                    queueItems = queueItems,
+                    isQueueRunning = isQueueRunning,
+                    queueSummary = queueSummary,
+                    onPlaylistUrlChange = viewModel::updatePlaylistUrl,
+                    onLoadPlaylist = viewModel::loadPlaylist,
+                    onTogglePlaylistEntry = viewModel::togglePlaylistEntry,
+                    onSelectAllPlaylist = viewModel::selectAllPlaylist,
+                    onClearPlaylistSelection = viewModel::clearPlaylistSelection,
+                    onAddSelectedPlaylistToQueue = viewModel::addSelectedPlaylistToQueue,
+                    onBatchTextChange = viewModel::updateBatchText,
+                    onAddBatchLinksToQueue = viewModel::addBatchLinksToQueue,
+                    onQueueModeChange = viewModel::setQueueMode,
+                    onQueueResolutionChange = viewModel::setQueueResolution,
+                    onStartQueue = {
+                        onRequestNotificationPermission()
+                        viewModel.startQueue(context)
+                    },
+                    onPauseActive = { viewModel.pauseDownload(context) },
+                    onResumeActive = {
+                        onRequestNotificationPermission()
+                        viewModel.resumeDownload(context)
+                    },
+                    onStopQueue = { viewModel.stopQueue(context) },
+                    onRemoveQueueItem = viewModel::removeQueueItem,
+                    onClearQueue = viewModel::clearQueue,
                 )
             }
             composable(AppDestination.History.route) {

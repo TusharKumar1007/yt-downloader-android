@@ -46,6 +46,9 @@ class DownloadForegroundService : Service() {
     private val pausedFlag = AtomicBoolean(false)
 
     @Volatile
+    private var activeJobToken: String = ""
+
+    @Volatile
     private var currentParams: ActiveJobParams? = null
 
     @Volatile
@@ -74,22 +77,22 @@ class DownloadForegroundService : Service() {
                 pausedFlag.set(true)
                 pythonEngine.pauseActive()
                 val params = currentParams ?: DownloadController.pausedJob
+                val pct = if (lastProgressPercent >= 0) lastProgressPercent else DownloadController.lastProgressPercent
                 DownloadController.pausedJob = params
                 DownloadController.update(
                     DownloadStatus.Paused(
                         phase = lastProgressPhase,
-                        progressPercent = lastProgressPercent,
+                        progressPercent = pct,
                         detail = if (lastProgressDetail.isNotBlank()) "Paused • $lastProgressDetail" else "Paused",
                         title = params?.titleHint.orEmpty(),
                     )
                 )
-                // If no active coroutine is running, stop immediately; otherwise let
-                // runDownloadJob's finally block flush/close the .part file and stopSelf().
+                notificationManager.cancel(NOTIFICATION_ID_PROGRESS)
                 if (activeJob == null || activeJob?.isActive != true) {
                     stopForegroundCompat()
                     showPausedNotification(
                         title = params?.titleHint.orEmpty().ifBlank { "Download paused" },
-                        progress = lastProgressPercent,
+                        progress = pct,
                     )
                     stopSelf()
                 }
@@ -100,11 +103,15 @@ class DownloadForegroundService : Service() {
                 DevLogger.i(TAG, "Cancel requested via notification/UI.")
                 cancelledFlag.set(true)
                 pausedFlag.set(false)
+                activeJobToken = ""
                 pythonEngine.cancelActive()
                 AudioConverter.cancelActive()
                 val params = currentParams ?: DownloadController.pausedJob
                 DownloadController.pausedJob = null
                 params?.let { MediaStoreExporter.cleanupDir(jobWorkDir(it.jobId)) }
+                lastProgressPercent = -1
+                lastProgressDetail = ""
+                notificationManager.cancel(NOTIFICATION_ID_PROGRESS)
                 notificationManager.cancel(NOTIFICATION_ID_PAUSED)
                 DownloadController.update(DownloadStatus.Cancelled())
                 stopForegroundCompat()
@@ -114,17 +121,55 @@ class DownloadForegroundService : Service() {
             }
 
             ACTION_RESUME -> {
-                val params = DownloadController.pausedJob
+                val intentUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
+                val params = DownloadController.pausedJob ?: if (intentUrl.isNotBlank()) {
+                    ActiveJobParams(
+                        jobId = intent.getStringExtra(EXTRA_JOB_ID) ?: UUID.randomUUID().toString(),
+                        url = intentUrl,
+                        mode = runCatching {
+                            DownloadMode.valueOf(intent.getStringExtra(EXTRA_MODE) ?: DownloadMode.VIDEO.name)
+                        }.getOrDefault(DownloadMode.VIDEO),
+                        resolution = intent.getStringExtra(EXTRA_RESOLUTION) ?: "720p",
+                        itag = intent.getIntExtra(EXTRA_ITAG, 0),
+                        titleHint = intent.getStringExtra(EXTRA_TITLE).orEmpty(),
+                    )
+                } else {
+                    null
+                }
                 if (params == null) {
+                    // Always satisfy startForegroundService contract before stopping.
+                    startForegroundCompat(
+                        buildProgressNotification(
+                            title = "Dragon",
+                            text = "Nothing to resume",
+                            progress = -1,
+                            canPause = false,
+                        )
+                    )
+                    notificationManager.cancel(NOTIFICATION_ID_PROGRESS)
+                    stopForegroundCompat()
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
+                val resumePct = DownloadController.lastProgressPercent
+                lastProgressPercent = resumePct
                 notificationManager.cancel(NOTIFICATION_ID_PAUSED)
+                pausedFlag.set(false)
+                cancelledFlag.set(false)
+                DownloadController.update(
+                    DownloadStatus.Running(
+                        phase = "Resuming…",
+                        progressPercent = resumePct,
+                        detail = "Continuing download",
+                        title = params.titleHint,
+                        canPause = true,
+                    )
+                )
                 startForegroundCompat(
                     buildProgressNotification(
                         title = params.titleHint.ifBlank { "Resuming download…" },
                         text = "Resuming where you left off…",
-                        progress = lastProgressPercent,
+                        progress = resumePct,
                         canPause = true,
                     )
                 )
@@ -147,6 +192,10 @@ class DownloadForegroundService : Service() {
                 // Clean up any previous paused job dir when starting a fresh download.
                 DownloadController.pausedJob?.let { MediaStoreExporter.cleanupDir(jobWorkDir(it.jobId)) }
                 DownloadController.pausedJob = null
+                DownloadController.lastProgressPercent = -1
+                lastProgressPercent = -1
+                lastProgressPhase = "Connecting…"
+                lastProgressDetail = ""
                 notificationManager.cancel(NOTIFICATION_ID_PAUSED)
 
                 val params = ActiveJobParams(
@@ -176,6 +225,8 @@ class DownloadForegroundService : Service() {
         File(filesDir, "dragon_work/$jobId").apply { mkdirs() }
 
     private fun runDownloadJob(params: ActiveJobParams) {
+        val jobToken = UUID.randomUUID().toString()
+        activeJobToken = jobToken
         activeJob?.cancel()
         currentParams = params
         cancelledFlag.set(false)
@@ -195,8 +246,28 @@ class DownloadForegroundService : Service() {
                     )
                 )
 
+                var activeTitle = params.titleHint
                 val progressListener = DownloadProgressListener { phase, done, total, detail ->
                     if (cancelledFlag.get() || pausedFlag.get()) return@DownloadProgressListener
+                    if (phase == "title") {
+                        if (detail.isNotBlank()) {
+                            activeTitle = detail
+                            currentParams = currentParams?.copy(titleHint = detail)
+                            if (DownloadController.pausedJob?.jobId == params.jobId) {
+                                DownloadController.pausedJob = DownloadController.pausedJob?.copy(titleHint = detail)
+                            }
+                            DownloadController.update(
+                                DownloadStatus.Running(
+                                    phase = lastProgressPhase,
+                                    progressPercent = lastProgressPercent,
+                                    detail = lastProgressDetail,
+                                    title = activeTitle,
+                                    canPause = true,
+                                )
+                            )
+                        }
+                        return@DownloadProgressListener
+                    }
                     val pct = if (total > 0) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
                     val label = when (phase) {
                         "resolving" -> "Connecting…"
@@ -212,12 +283,12 @@ class DownloadForegroundService : Service() {
                             phase = label,
                             progressPercent = pct,
                             detail = detail,
-                            title = params.titleHint,
+                            title = activeTitle,
                             canPause = true,
                         )
                     )
                     maybeUpdateProgressNotification(
-                        title = params.titleHint.ifBlank { "Dragon download" },
+                        title = activeTitle.ifBlank { "Dragon download" },
                         text = "$label $detail".trim(),
                         progress = pct,
                         canPause = true,
@@ -230,6 +301,8 @@ class DownloadForegroundService : Service() {
                     pythonEngine.downloadVideo(params.url, params.resolution, workDir.absolutePath, progressListener)
                 }
 
+                if (activeJobToken != jobToken) return@launch
+
                 if (pausedFlag.get()) {
                     keepWorkDir = true
                     DownloadController.pausedJob = params
@@ -238,15 +311,17 @@ class DownloadForegroundService : Service() {
                             phase = lastProgressPhase,
                             progressPercent = lastProgressPercent,
                             detail = "Paused",
-                            title = params.titleHint,
+                            title = activeTitle,
                         )
                     )
                     showPausedNotification(
-                        title = params.titleHint.ifBlank { "Download paused" },
+                        title = activeTitle.ifBlank { "Download paused" },
                         progress = lastProgressPercent,
                     )
                     return@launch
                 }
+
+                if (activeJobToken != jobToken) return@launch
 
                 if (cancelledFlag.get()) {
                     DownloadController.update(DownloadStatus.Cancelled())
@@ -256,6 +331,7 @@ class DownloadForegroundService : Service() {
                 val raw = when (rawResult) {
                     is BridgeResult.Success -> rawResult.data
                     is BridgeResult.Failure -> {
+                        if (activeJobToken != jobToken) return@launch
                         when (rawResult.error.errorType) {
                             "PausedError" -> {
                                 keepWorkDir = true
@@ -376,6 +452,7 @@ class DownloadForegroundService : Service() {
                 DownloadController.update(DownloadStatus.Completed(completed))
                 showResultNotification("Saved to ${exported.locationLabel}", exported.displayName)
             } catch (_: InterruptedException) {
+                if (activeJobToken != jobToken) return@launch
                 if (pausedFlag.get()) {
                     keepWorkDir = true
                     DownloadController.pausedJob = params
@@ -384,12 +461,14 @@ class DownloadForegroundService : Service() {
                     showResultNotification("Download cancelled", "Partial files were cleaned up.")
                 }
             } catch (_: CancellationException) {
+                if (activeJobToken != jobToken) return@launch
                 if (pausedFlag.get()) {
                     keepWorkDir = true
                     DownloadController.pausedJob = params
                 }
                 // Expected when pausing/cancelling service; never report as an error.
             } catch (exc: Exception) {
+                if (activeJobToken != jobToken) return@launch
                 if (pausedFlag.get()) {
                     keepWorkDir = true
                     DownloadController.pausedJob = params
@@ -406,11 +485,14 @@ class DownloadForegroundService : Service() {
                     showResultNotification("Download failed", err.userMessage)
                 }
             } finally {
-                if (!keepWorkDir && !pausedFlag.get()) {
-                    MediaStoreExporter.cleanupDir(workDir)
+                if (activeJobToken == jobToken) {
+                    if (!keepWorkDir && !pausedFlag.get()) {
+                        MediaStoreExporter.cleanupDir(workDir)
+                    }
+                    notificationManager.cancel(NOTIFICATION_ID_PROGRESS)
+                    stopForegroundCompat()
+                    stopSelf()
                 }
-                stopForegroundCompat()
-                stopSelf()
             }
         }
     }
@@ -432,6 +514,7 @@ class DownloadForegroundService : Service() {
     }
 
     private fun maybeUpdateProgressNotification(title: String, text: String, progress: Int, canPause: Boolean) {
+        if (cancelledFlag.get() || pausedFlag.get()) return
         val now = System.currentTimeMillis()
         if (now - lastNotificationMs < 450L) return
         lastNotificationMs = now
@@ -439,6 +522,7 @@ class DownloadForegroundService : Service() {
     }
 
     private fun updateProgressNotificationNow(title: String, text: String, progress: Int, canPause: Boolean) {
+        if (cancelledFlag.get() || pausedFlag.get()) return
         notificationManager.notify(
             NOTIFICATION_ID_PROGRESS,
             buildProgressNotification(title, text, progress, canPause),
@@ -491,12 +575,21 @@ class DownloadForegroundService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val resumeIntent = PendingIntent.getService(
-            this,
-            5,
-            Intent(this, DownloadForegroundService::class.java).setAction(ACTION_RESUME),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val resumeIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                5,
+                Intent(this, DownloadForegroundService::class.java).setAction(ACTION_RESUME),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                5,
+                Intent(this, DownloadForegroundService::class.java).setAction(ACTION_RESUME),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
         val cancelIntent = PendingIntent.getService(
             this,
             6,
@@ -568,6 +661,7 @@ class DownloadForegroundService : Service() {
         const val ACTION_CANCEL = "com.dragon.downloader.action.CANCEL"
 
         const val EXTRA_URL = "extra_url"
+        const val EXTRA_JOB_ID = "extra_job_id"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_RESOLUTION = "extra_resolution"
         const val EXTRA_ITAG = "extra_itag"
@@ -603,9 +697,18 @@ class DownloadForegroundService : Service() {
             context.startService(intent)
         }
 
-        fun resumeDownload(context: Context) {
+        fun resumeDownload(context: Context, fallback: ActiveJobParams? = null) {
+            val p = DownloadController.pausedJob ?: fallback
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = ACTION_RESUME
+                if (p != null) {
+                    putExtra(EXTRA_JOB_ID, p.jobId)
+                    putExtra(EXTRA_URL, p.url)
+                    putExtra(EXTRA_MODE, p.mode.name)
+                    putExtra(EXTRA_RESOLUTION, p.resolution)
+                    putExtra(EXTRA_ITAG, p.itag)
+                    putExtra(EXTRA_TITLE, p.titleHint)
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

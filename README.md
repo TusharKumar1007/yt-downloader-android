@@ -2,26 +2,35 @@
 
 Native **Android** companion to [yt-cli-downloader](https://github.com/TusharKumar1007/yt-cli-downloader), built with **Kotlin**, **Jetpack Compose (Material 3)**, and an embedded **Python 3.11** engine via **Chaquopy**.
 
-> **Status:** Stage 2 verified on Android 13 (`arm64-v8a`). Stage 3 (persistence, history & resilience) in progress.
+> **Status:** Stage 4 verified on Android 13 (`arm64-v8a`). Ready for Stage 5 (release polish, open-source licenses & signed APK).
 
 ---
 
-## Features (Stage 2)
+## Features (Stage 4)
 
 - **Single Video (MP4) Downloads**
   - Progressive MP4 first (`mp4_primary`) for instant zero-mux saves.
   - Automatic fallback to H.264 (`avc1`) + AAC (`mp4a`) adaptive streams, merged losslessly with Android's native **`MediaMuxer`**.
-  - Multi-client fallback (`default` → `ANDROID_VR` → `IOS` → `TV_SIMPLY` → `TV` → `MWEB` → `WEB`) with retries for transient mobile TLS/EOF drops.
+  - **4 MB bounded HTTP `Range` slices** with 256 KB `read1()` buffering and smooth EMA speed/ETA readout (bypasses YouTube's single-stream and `>= 10 MB` Range CDN throttling for **4–10 MB/s** right from 0%).
+  - Prioritizes verified `206 Partial Content` clients (`default` → `ANDROID_VR`) with a **SABR magic-byte guard** rejecting malformed `sabr.malform` payloads before disk write or muxing.
   - Exported to **`Downloads/Dragon/`** via Android Scoped Storage (`MediaStore`).
 - **Standalone Audio (MP3) Downloads**
-  - Downloads the best available audio-only stream and converts it to **192 kbps `.mp3`** (`libmp3lame`) via `dev.ffmpegkit-maintained:ffmpeg-kit-audio`.
+  - Downloads the best available audio-only stream using the same fast 4 MB `Range` downloader and converts it to **192 kbps `.mp3`** (`libmp3lame`, multi-threaded `-threads 0 -compression_level 7`) via `dev.ffmpegkit-maintained:ffmpeg-kit-audio`.
   - Exported to **`Music/Dragon/`** (`audio/mpeg`).
-- **Background Service & Controls**
-  - `ForegroundService` (`dataSync`) with live progress notification and **Cancel** action (cancels both Python downloads and FFmpeg conversion).
+- **Real Pause / Resume & Cancel**
+  - HTTP `Range` byte-offset resume backed by persistent `.part` files in app-private storage (`filesDir/dragon_work/`) with exact `Content-Range` start/total verification and disk flushing after every slice.
+  - Direct active socket close (`_ACTIVE_RESP`) for instant Pause/Cancel even on slow mobile links, plus full job params carried inside `ACTION_RESUME` intents and `PendingIntent.getForegroundService` on Android 8+.
+  - Automatically hides Pause during local post-processing (**Merging MP4**, **Converting MP3**, **Saving**).
+- **Playlist Preview & Batch Queue (`Queue` tab)**
+  - Pure `pytubefix` playlist loader (no Selenium) capturing real video titles with selective checkboxes (**All / None**).
+  - Adding playlist or batch items shows inline confirmation and **auto-scrolls** straight to the **Download Queue / Start Queue** controls.
+  - Batch URL input (one link per line) updates queue cards and notifications to the **live video title** as soon as each video connects.
+  - Per-item progress bar, percentage, speed/ETA, **Pause / Resume**, **Stop Queue**, and failure skipping with final summary.
+- **Persistence & Resilience**
+  - Saves Dark/Light theme, Developer mode, default Video/Audio mode, and up to **100 download history entries** across app restarts.
+  - Live connectivity monitor with subtle offline banner and **Retry** actions on failed quality-check/download cards.
 - **YouTube Share Sheet Integration**
-  - `Share → Dragon` directly from the YouTube app reuses the existing app window (`singleTask`) and auto-fetches available qualities.
-- **Material 3 UI**
-  - Dark & Light themes, branded Dragon adaptive icon (`assets/dragon.svg`), **Diagnostics** screen, and optional **Developer mode** logs.
+  - Single video links jump to **Download** and fetch qualities; playlist links (`list=` / `/playlist`) jump directly to **Queue** and auto-load the playlist — reusing the existing app window (`singleTask`).
 
 ---
 
@@ -61,14 +70,15 @@ yt-downloader-android/
 └── app/src/main/
     ├── java/com/dragon/downloader/
     │   ├── bridge/                  # ChaquopyPythonEngine & JSON payload parser
+    │   ├── data/                    # AppPreferences (settings/history) & NetworkMonitor
     │   ├── domain/                  # Models & PythonEngine interface
     │   ├── logging/                 # DevLogger
     │   ├── media/                   # Mp4Muxer (native) & AudioConverter (FFmpegKit)
     │   ├── service/                 # DownloadForegroundService & DownloadController
     │   ├── storage/                 # MediaStoreExporter (Scoped Storage)
-    │   └── ui/                      # Compose screens, navigation, theme, ViewModel
+    │   └── ui/                      # Download, Queue, History, Diagnostics, Settings
     └── python/
-        ├── android_adapter.py       # Android-safe pytubefix adapter
+        ├── android_adapter.py       # Android-safe pytubefix adapter (resumable + playlists)
         └── dragon_core/             # Vendored pure-Python subset from desktop v2.0.0
 ```
 
@@ -79,9 +89,9 @@ yt-downloader-android/
 - [x] **Stage 0** — Architecture, compatibility & distribution audit
 - [x] **Stage 1** — Compose M3 foundation + Chaquopy `pytubefix 11.5.0` bridge
 - [x] **Stage 2** — Single video (MP4), standalone audio (MP3), Foreground Service, Share Intent
-- [ ] **Stage 3** — Persistence (settings & download history), offline detection, retry & UX polish
-- [ ] **Stage 4** — Playlist preview/selective download, batch queue & local media tools
-- [ ] **Stage 5** — Signed release APK, ABI splits, ProGuard/R8 & open-source license notices
+- [x] **Stage 3** — Persistence (settings & download history), offline detection, retry & Pause/Resume
+- [x] **Stage 4** — Playlist preview/selective download, batch queue, live titles & progress bars, playlist share routing
+- [ ] **Stage 5** — Open-source licenses screen, signed release APK, R8 shrinking & distribution packaging
 
 ---
 

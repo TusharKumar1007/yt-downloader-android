@@ -3,6 +3,8 @@ package com.dragon.downloader.bridge
 import com.dragon.downloader.domain.model.AppError
 import com.dragon.downloader.domain.model.AudioStreamOption
 import com.dragon.downloader.domain.model.BridgeResult
+import com.dragon.downloader.domain.model.PlaylistEntry
+import com.dragon.downloader.domain.model.PlaylistInfo
 import com.dragon.downloader.domain.model.PythonStatus
 import com.dragon.downloader.domain.model.RawDownloadOutput
 import com.dragon.downloader.domain.model.StreamInfo
@@ -67,6 +69,46 @@ object PythonPayloadParser {
             BridgeResult.Failure(
                 AppError(
                     userMessage = "Could not read video metadata response.",
+                    errorType = exc::class.java.simpleName,
+                    techDetails = rawJson,
+                )
+            )
+        }
+    }
+
+    fun parsePlaylist(rawJson: String): BridgeResult<PlaylistInfo> {
+        return try {
+            val json = JSONObject(rawJson)
+            if (!json.optBoolean("ok", false)) {
+                return BridgeResult.Failure(parseError(json))
+            }
+            val entries = buildList {
+                val arr = json.optJSONArray("entries") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val url = o.optString("url")
+                    if (url.isNotBlank()) {
+                        add(
+                            PlaylistEntry(
+                                videoId = o.optString("video_id", ""),
+                                url = url,
+                                title = o.optString("title", url),
+                            )
+                        )
+                    }
+                }
+            }
+            BridgeResult.Success(
+                PlaylistInfo(
+                    playlistId = json.optString("playlist_id", ""),
+                    title = json.optString("title", "YouTube Playlist"),
+                    entries = entries,
+                )
+            )
+        } catch (exc: Exception) {
+            BridgeResult.Failure(
+                AppError(
+                    userMessage = "Could not parse playlist response.",
                     errorType = exc::class.java.simpleName,
                     techDetails = rawJson,
                 )

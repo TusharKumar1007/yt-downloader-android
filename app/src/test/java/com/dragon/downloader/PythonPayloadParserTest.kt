@@ -126,6 +126,28 @@ class PythonPayloadParserTest {
     }
 
     @Test
+    fun parsePlaylist_success() {
+        val raw = """
+            {
+              "ok": true,
+              "playlist_id": "PL123",
+              "title": "My Playlist",
+              "entries": [
+                {"video_id": "abc123def45", "url": "https://www.youtube.com/watch?v=abc123def45", "title": "Track 1"},
+                {"video_id": "xyz987uvw65", "url": "https://www.youtube.com/watch?v=xyz987uvw65", "title": "Track 2"}
+              ]
+            }
+        """.trimIndent()
+
+        val result = PythonPayloadParser.parsePlaylist(raw)
+        assertTrue(result is BridgeResult.Success)
+        val playlist = (result as BridgeResult.Success).data
+        assertEquals("My Playlist", playlist.title)
+        assertEquals(2, playlist.entries.size)
+        assertEquals("Track 1", playlist.entries.first().title)
+    }
+
+    @Test
     fun parseMetadata_malformedJsonReturnsFailure() {
         val result = PythonPayloadParser.parseMetadata("{not json")
         assertTrue(result is BridgeResult.Failure)

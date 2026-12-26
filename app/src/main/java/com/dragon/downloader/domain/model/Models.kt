@@ -81,6 +81,31 @@ data class HistoryEntry(
     val timestampMs: Long,
 )
 
+data class PlaylistEntry(
+    val videoId: String,
+    val url: String,
+    val title: String,
+)
+
+data class PlaylistInfo(
+    val playlistId: String,
+    val title: String,
+    val entries: List<PlaylistEntry>,
+)
+
+enum class QueueItemStatus { PENDING, DOWNLOADING, PAUSED, COMPLETED, FAILED }
+
+data class QueueItem(
+    val id: String,
+    val url: String,
+    val title: String,
+    val mode: DownloadMode,
+    val resolution: String,
+    val status: QueueItemStatus = QueueItemStatus.PENDING,
+    val progressPercent: Int = -1,
+    val detail: String = "",
+)
+
 enum class DownloadMode { VIDEO, AUDIO }
 
 sealed interface DownloadStatus {

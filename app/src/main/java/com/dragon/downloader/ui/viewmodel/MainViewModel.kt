@@ -12,18 +12,24 @@ import com.dragon.downloader.domain.model.DownloadMode
 import com.dragon.downloader.domain.model.DownloadStatus
 import com.dragon.downloader.domain.model.HistoryEntry
 import com.dragon.downloader.domain.model.LogEntry
+import com.dragon.downloader.domain.model.PlaylistInfo
 import com.dragon.downloader.domain.model.PythonStatus
+import com.dragon.downloader.domain.model.QueueItem
+import com.dragon.downloader.domain.model.QueueItemStatus
 import com.dragon.downloader.domain.model.StreamInfo
 import com.dragon.downloader.domain.model.UiState
 import com.dragon.downloader.domain.model.VideoMetadata
 import com.dragon.downloader.domain.repository.PythonEngine
 import com.dragon.downloader.logging.DevLogger
+import com.dragon.downloader.service.ActiveJobParams
 import com.dragon.downloader.service.DownloadController
 import com.dragon.downloader.service.DownloadForegroundService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 class MainViewModel(
     application: Application,
@@ -66,8 +72,45 @@ class MainViewModel(
     private val _history = MutableStateFlow(prefs.loadHistory())
     val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
 
+    // Stage 4: Playlist & Batch Queue state
+    private val _playlistUrl = MutableStateFlow("")
+    val playlistUrl: StateFlow<String> = _playlistUrl.asStateFlow()
+
+    private val _playlistState = MutableStateFlow<UiState<PlaylistInfo>>(UiState.Idle)
+    val playlistState: StateFlow<UiState<PlaylistInfo>> = _playlistState.asStateFlow()
+
+    private val _selectedPlaylistIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPlaylistIds: StateFlow<Set<String>> = _selectedPlaylistIds.asStateFlow()
+
+    private val _batchText = MutableStateFlow("")
+    val batchText: StateFlow<String> = _batchText.asStateFlow()
+
+    private val _queueMode = MutableStateFlow(prefs.defaultMode)
+    val queueMode: StateFlow<DownloadMode> = _queueMode.asStateFlow()
+
+    private val _queueResolution = MutableStateFlow("720p")
+    val queueResolution: StateFlow<String> = _queueResolution.asStateFlow()
+
+    private val _queueItems = MutableStateFlow<List<QueueItem>>(emptyList())
+    val queueItems: StateFlow<List<QueueItem>> = _queueItems.asStateFlow()
+
+    private val _isQueueRunning = MutableStateFlow(false)
+    val isQueueRunning: StateFlow<Boolean> = _isQueueRunning.asStateFlow()
+
+    private val _queueSummary = MutableStateFlow("")
+    val queueSummary: StateFlow<String> = _queueSummary.asStateFlow()
+
+    @Volatile
+    private var stopQueueRequested = false
+
+    @Volatile
+    private var activeQueueItemId: String? = null
+
     private val _openDownloadTabSignal = MutableStateFlow(0)
     val openDownloadTabSignal: StateFlow<Int> = _openDownloadTabSignal.asStateFlow()
+
+    private val _openQueueTabSignal = MutableStateFlow(0)
+    val openQueueTabSignal: StateFlow<Int> = _openQueueTabSignal.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
     val downloadStatus: StateFlow<DownloadStatus> = DownloadController.status
@@ -79,6 +122,47 @@ class MainViewModel(
             DownloadController.status.collect { status ->
                 if (status is DownloadStatus.Completed) {
                     _history.value = prefs.addHistoryEntry(status.item)
+                }
+                val qId = activeQueueItemId
+                if (qId != null) {
+                    when (status) {
+                        is DownloadStatus.Running -> {
+                            val detail = buildString {
+                                append(status.phase)
+                                if (status.progressPercent >= 0) append(" • ${status.progressPercent}%")
+                                if (status.detail.isNotBlank()) append(" • ${status.detail}")
+                            }
+                            _queueItems.value = _queueItems.value.map { item ->
+                                if (item.id == qId) {
+                                    item.copy(
+                                        title = status.title.ifBlank { item.title },
+                                        status = QueueItemStatus.DOWNLOADING,
+                                        progressPercent = status.progressPercent,
+                                        detail = detail,
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
+                        }
+
+                        is DownloadStatus.Paused -> {
+                            _queueItems.value = _queueItems.value.map { item ->
+                                if (item.id == qId) {
+                                    item.copy(
+                                        title = status.title.ifBlank { item.title },
+                                        status = QueueItemStatus.PAUSED,
+                                        progressPercent = status.progressPercent,
+                                        detail = if (status.progressPercent >= 0) "Paused at ${status.progressPercent}%" else "Paused",
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
+                        }
+
+                        else -> Unit
+                    }
                 }
             }
         }
@@ -101,14 +185,23 @@ class MainViewModel(
 
     fun applySharedUrl(url: String) {
         if (url.isBlank()) return
-        _urlInput.value = url
-        _streamState.value = UiState.Idle
-        _selectedResolution.value = null
-        _selectedAudioItag.value = null
-        DownloadController.resetIfFinished()
-        _openDownloadTabSignal.value += 1
-        DevLogger.i(TAG, "Received shared URL.")
-        inspectStreams()
+        val lowered = url.lowercase()
+        val isPlaylist = lowered.contains("/playlist") || (lowered.contains("list=") && !lowered.contains("v="))
+        if (isPlaylist) {
+            _playlistUrl.value = url
+            _openQueueTabSignal.value += 1
+            DevLogger.i(TAG, "Received shared playlist URL.")
+            loadPlaylist()
+        } else {
+            _urlInput.value = url
+            _streamState.value = UiState.Idle
+            _selectedResolution.value = null
+            _selectedAudioItag.value = null
+            DownloadController.resetIfFinished()
+            _openDownloadTabSignal.value += 1
+            DevLogger.i(TAG, "Received shared URL.")
+            inspectStreams()
+        }
     }
 
     fun updateDiagnosticsUrl(value: String) {
@@ -159,6 +252,203 @@ class MainViewModel(
         DevLogger.clear()
     }
 
+    // --- Stage 4: Playlist & Batch Queue ---
+    fun updatePlaylistUrl(value: String) {
+        _playlistUrl.value = value
+    }
+
+    fun loadPlaylist() {
+        val url = _playlistUrl.value.trim()
+        if (url.isBlank() || _playlistState.value is UiState.Loading) return
+        viewModelScope.launch {
+            _playlistState.value = UiState.Loading("Loading playlist…")
+            when (val result = pythonEngine.fetchPlaylist(url)) {
+                is BridgeResult.Success -> {
+                    _selectedPlaylistIds.value = result.data.entries.map { it.videoId }.toSet()
+                    _playlistState.value = UiState.Success(result.data)
+                }
+
+                is BridgeResult.Failure -> _playlistState.value = UiState.Error(result.error)
+            }
+        }
+    }
+
+    fun togglePlaylistEntry(videoId: String) {
+        val current = _selectedPlaylistIds.value
+        _selectedPlaylistIds.value = if (videoId in current) current - videoId else current + videoId
+    }
+
+    fun selectAllPlaylist() {
+        val info = (_playlistState.value as? UiState.Success)?.data ?: return
+        _selectedPlaylistIds.value = info.entries.map { it.videoId }.toSet()
+    }
+
+    fun clearPlaylistSelection() {
+        _selectedPlaylistIds.value = emptySet()
+    }
+
+    fun addSelectedPlaylistToQueue() {
+        val info = (_playlistState.value as? UiState.Success)?.data ?: return
+        val selected = _selectedPlaylistIds.value
+        val mode = _queueMode.value
+        val res = _queueResolution.value
+        val newItems = info.entries
+            .filter { it.videoId in selected }
+            .map { entry ->
+                QueueItem(
+                    id = UUID.randomUUID().toString(),
+                    url = entry.url,
+                    title = entry.title,
+                    mode = mode,
+                    resolution = res,
+                )
+            }
+        if (newItems.isNotEmpty()) {
+            _queueItems.value = _queueItems.value + newItems
+            _queueSummary.value = "Added ${newItems.size} from playlist."
+        }
+    }
+
+    fun updateBatchText(value: String) {
+        _batchText.value = value
+    }
+
+    fun addBatchLinksToQueue() {
+        val urls = _batchText.value
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .distinct()
+            .toList()
+        if (urls.isEmpty()) return
+        val mode = _queueMode.value
+        val res = _queueResolution.value
+        val newItems = urls.mapIndexed { idx, url ->
+            QueueItem(
+                id = UUID.randomUUID().toString(),
+                url = url,
+                title = "Batch item ${idx + 1}",
+                mode = mode,
+                resolution = res,
+            )
+        }
+        _queueItems.value = _queueItems.value + newItems
+        _batchText.value = ""
+        _queueSummary.value = "Added ${newItems.size} link${if (newItems.size == 1) "" else "s"}."
+    }
+
+    fun setQueueMode(mode: DownloadMode) {
+        _queueMode.value = mode
+    }
+
+    fun setQueueResolution(resolution: String) {
+        _queueResolution.value = resolution
+    }
+
+    fun removeQueueItem(id: String) {
+        _queueItems.value = _queueItems.value.filterNot { it.id == id }
+    }
+
+    fun clearQueue() {
+        if (_isQueueRunning.value) return
+        _queueItems.value = emptyList()
+        _queueSummary.value = ""
+    }
+
+    fun startQueue(context: Context) {
+        if (_isQueueRunning.value) return
+        val appCtx = context.applicationContext
+        stopQueueRequested = false
+        _isQueueRunning.value = true
+
+        viewModelScope.launch {
+            var completedCount = 0
+            var failedCount = 0
+
+            while (!stopQueueRequested) {
+                val next = _queueItems.value.firstOrNull { it.status == QueueItemStatus.PENDING } ?: break
+                activeQueueItemId = next.id
+                updateQueueItem(next.id, QueueItemStatus.DOWNLOADING, "Starting…", -1)
+                DownloadController.update(DownloadStatus.Idle)
+
+                DownloadForegroundService.startDownload(
+                    context = appCtx,
+                    url = next.url,
+                    mode = next.mode,
+                    resolution = next.resolution,
+                    itag = 0,
+                    titleHint = next.title,
+                )
+
+                val terminal = DownloadController.status.first { status ->
+                    status is DownloadStatus.Completed ||
+                        status is DownloadStatus.Failed ||
+                        status is DownloadStatus.Cancelled
+                }
+
+                when (terminal) {
+                    is DownloadStatus.Completed -> {
+                        completedCount++
+                        updateQueueItem(
+                            next.id,
+                            QueueItemStatus.COMPLETED,
+                            "Saved to ${terminal.item.locationLabel}",
+                            100,
+                            titleOverride = terminal.item.title,
+                        )
+                    }
+
+                    is DownloadStatus.Failed -> {
+                        failedCount++
+                        updateQueueItem(next.id, QueueItemStatus.FAILED, terminal.error.userMessage, -1)
+                    }
+
+                    is DownloadStatus.Cancelled -> {
+                        stopQueueRequested = true
+                        updateQueueItem(next.id, QueueItemStatus.PENDING, "Stopped", -1)
+                    }
+
+                    else -> Unit
+                }
+                activeQueueItemId = null
+            }
+
+            activeQueueItemId = null
+            _isQueueRunning.value = false
+            _queueSummary.value = when {
+                stopQueueRequested -> "Queue stopped ($completedCount saved, $failedCount failed)."
+                else -> "Finished: $completedCount saved, $failedCount failed."
+            }
+        }
+    }
+
+    fun stopQueue(context: Context) {
+        stopQueueRequested = true
+        activeQueueItemId = null
+        DownloadForegroundService.cancelDownload(context.applicationContext)
+    }
+
+    private fun updateQueueItem(
+        id: String,
+        status: QueueItemStatus,
+        detail: String,
+        progressPercent: Int = -1,
+        titleOverride: String? = null,
+    ) {
+        _queueItems.value = _queueItems.value.map { item ->
+            if (item.id == id) {
+                item.copy(
+                    title = titleOverride?.ifBlank { item.title } ?: item.title,
+                    status = status,
+                    progressPercent = progressPercent,
+                    detail = detail,
+                )
+            } else {
+                item
+            }
+        }
+    }
+
     fun dismissDownloadResult() {
         DownloadController.resetIfFinished()
     }
@@ -205,7 +495,18 @@ class MainViewModel(
     }
 
     fun resumeDownload(context: Context) {
-        DownloadForegroundService.resumeDownload(context.applicationContext)
+        val pausedQueueItem = _queueItems.value.firstOrNull { it.status == QueueItemStatus.PAUSED }
+        val fallback = pausedQueueItem?.let {
+            ActiveJobParams(
+                jobId = it.id,
+                url = it.url,
+                mode = it.mode,
+                resolution = it.resolution,
+                itag = 0,
+                titleHint = it.title,
+            )
+        }
+        DownloadForegroundService.resumeDownload(context.applicationContext, fallback = fallback)
     }
 
     fun cancelDownload(context: Context) {

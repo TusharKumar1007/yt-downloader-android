@@ -23,7 +23,13 @@ object DownloadController {
     @Volatile
     var pausedJob: ActiveJobParams? = null
 
+    @Volatile
+    var lastProgressPercent: Int = -1
+
     fun update(newStatus: DownloadStatus) {
+        if (newStatus is DownloadStatus.Running && newStatus.progressPercent >= 0) {
+            lastProgressPercent = newStatus.progressPercent
+        }
         _status.value = newStatus
     }
 
