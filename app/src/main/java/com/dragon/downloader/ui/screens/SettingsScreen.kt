@@ -29,6 +29,7 @@ fun SettingsScreen(
     onDarkThemeChange: (Boolean) -> Unit,
     onDeveloperModeChange: (Boolean) -> Unit,
     onOpenDiagnostics: () -> Unit = {},
+    onOpenLicenses: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -81,7 +82,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 InfoLine("Version", BuildConfig.VERSION_NAME)
-                InfoLine("Stage", "Stage 4 — Playlist, Queue, Thumbnails & Bookmarks")
+                InfoLine("Release", "1.0.0 — Ready for Distribution")
                 InfoLine("Muxer / Audio", "Native MediaMuxer (MP4) • FFmpegKit Audio (MP3)")
                 InfoLine("Architecture", "arm64-v8a (minSdk 24, targetSdk 35)")
                 InfoLine("Python Runtime", "Chaquopy 17.2.0 • Python 3.11 • pytubefix 11.5.0")
@@ -94,6 +95,14 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Open Diagnostics & Python Check")
+        }
+
+        OutlinedButton(
+            onClick = onOpenLicenses,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Open Source Licenses")
         }
     }
 }

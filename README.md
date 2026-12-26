@@ -2,11 +2,11 @@
 
 Native **Android** companion to [yt-cli-downloader](https://github.com/TusharKumar1007/yt-cli-downloader), built with **Kotlin**, **Jetpack Compose (Material 3)**, and an embedded **Python 3.11** engine via **Chaquopy**.
 
-> **Status:** Stage 4 verified on Android 13 (`arm64-v8a`). Ready for Stage 5 (release polish, open-source licenses & signed APK).
+> **Status:** **v1.0.0 complete** — verified on Android 13 (`arm64-v8a`). Debug APK ~59.6 MB, R8-shrunk release APK ~44.6 MB.
 
 ---
 
-## Features (Stage 4)
+## Features (v1.0.0)
 
 - **Single Video (MP4) Downloads**
   - Displays a **16:9 video thumbnail** with a smooth **shimmer loading skeleton & fade-in** (strictly on the single Video/Audio Download screen, backed by an in-memory `LruCache`).
@@ -64,6 +64,21 @@ The generated debug APK is written to:
 app\build\outputs\apk\debug\app-debug.apk
 ```
 
+### Signed Release APK (GitHub Releases)
+Signing credentials are read from environment variables (never hardcoded or committed):
+```powershell
+$env:DRAGON_KEYSTORE_PATH = "C:\path\to\dragon-release.jks"
+$env:DRAGON_KEYSTORE_PASSWORD = "YOUR_STORE_PASSWORD"
+$env:DRAGON_KEY_ALIAS = "dragon"
+$env:DRAGON_KEY_PASSWORD = "YOUR_KEY_PASSWORD"
+.\gradlew.bat assembleRelease
+```
+Output: `app\build\outputs\apk\release\app-release.apk` (R8 minified & resource-shrunk, ~44.6 MB).
+
+### Updating `pytubefix`
+1. Bump `versionCode` / `versionName` and `install("pytubefix==NEW_VERSION")` in `app/build.gradle.kts`.
+2. Rebuild online with the **same `.jks` keystore** so existing users can update in place without losing bookmarks or history.
+
 ---
 
 ## Project Layout
@@ -96,7 +111,7 @@ yt-downloader-android/
 - [x] **Stage 2** — Single video (MP4), standalone audio (MP3), Foreground Service, Share Intent
 - [x] **Stage 3** — Persistence (settings & download history), offline detection, retry & Pause/Resume
 - [x] **Stage 4** — Playlist preview/selective download, batch queue, live titles & progress bars, playlist share routing, thumbnail preview & shimmer, and Bookmarks (`Saved` tab)
-- [ ] **Stage 5** — Open-source licenses screen, signed release APK, R8 shrinking & distribution packaging
+- [x] **Stage 5** — Open-source licenses screen, R8 shrinking, signed release APK config & v1.0.0 packaging
 
 ---
 

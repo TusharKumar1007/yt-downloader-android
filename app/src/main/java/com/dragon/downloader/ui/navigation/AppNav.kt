@@ -28,11 +28,13 @@ import com.dragon.downloader.ui.screens.BookmarksScreen
 import com.dragon.downloader.ui.screens.DiagnosticsScreen
 import com.dragon.downloader.ui.screens.DownloadScreen
 import com.dragon.downloader.ui.screens.HistoryScreen
+import com.dragon.downloader.ui.screens.LicensesScreen
 import com.dragon.downloader.ui.screens.QueueScreen
 import com.dragon.downloader.ui.screens.SettingsScreen
 import com.dragon.downloader.ui.viewmodel.MainViewModel
 
 private const val ROUTE_DIAGNOSTICS = "diagnostics"
+private const val ROUTE_LICENSES = "licenses"
 
 private enum class AppDestination(
     val route: String,
@@ -120,7 +122,7 @@ fun DragonApp(
                 AppDestination.entries.forEach { destination ->
                     NavigationBarItem(
                         selected = currentRoute == destination.route ||
-                            (destination == AppDestination.Settings && currentRoute == ROUTE_DIAGNOSTICS),
+                            (destination == AppDestination.Settings && (currentRoute == ROUTE_DIAGNOSTICS || currentRoute == ROUTE_LICENSES)),
                         onClick = {
                             navController.navigate(destination.route) {
                                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -259,7 +261,13 @@ fun DragonApp(
                     onOpenDiagnostics = {
                         navController.navigate(ROUTE_DIAGNOSTICS) { launchSingleTop = true }
                     },
+                    onOpenLicenses = {
+                        navController.navigate(ROUTE_LICENSES) { launchSingleTop = true }
+                    },
                 )
+            }
+            composable(ROUTE_LICENSES) {
+                LicensesScreen()
             }
             composable(ROUTE_DIAGNOSTICS) {
                 DiagnosticsScreen(

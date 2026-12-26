@@ -13,11 +13,25 @@ android {
         applicationId = "com.dragon.downloader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0-stage4"
+        versionCode = 5
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    val releaseKeystorePath = System.getenv("DRAGON_KEYSTORE_PATH")
+    val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() && file(releaseKeystorePath).isFile
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = System.getenv("DRAGON_KEYSTORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("DRAGON_KEY_ALIAS").orEmpty()
+                keyPassword = System.getenv("DRAGON_KEY_PASSWORD").orEmpty()
+            }
         }
     }
 
@@ -27,11 +41,15 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
