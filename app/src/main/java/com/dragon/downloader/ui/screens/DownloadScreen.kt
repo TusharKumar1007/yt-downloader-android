@@ -66,6 +66,7 @@ import com.dragon.downloader.domain.model.DownloadMode
 import com.dragon.downloader.domain.model.DownloadStatus
 import com.dragon.downloader.domain.model.StreamInfo
 import com.dragon.downloader.domain.model.UiState
+import com.dragon.downloader.ui.components.NetworkThumbnail
 import com.dragon.downloader.ui.theme.SuccessGreen
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -327,6 +328,12 @@ fun DownloadScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (info.thumbnailUrl.isNotBlank()) {
+                        NetworkThumbnail(
+                            url = info.thumbnailUrl,
+                            contentDescription = info.title,
+                        )
+                    }
                     Text(
                         text = info.title,
                         style = MaterialTheme.typography.titleMedium,
