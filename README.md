@@ -9,6 +9,7 @@ Native **Android** companion to [yt-cli-downloader](https://github.com/TusharKum
 ## Features (Stage 4)
 
 - **Single Video (MP4) Downloads**
+  - Displays a **16:9 video thumbnail** with a smooth **shimmer loading skeleton & fade-in** (strictly on the single Video/Audio Download screen, backed by an in-memory `LruCache`).
   - Progressive MP4 first (`mp4_primary`) for instant zero-mux saves.
   - Automatic fallback to H.264 (`avc1`) + AAC (`mp4a`) adaptive streams, merged losslessly with Android's native **`MediaMuxer`**.
   - **4 MB bounded HTTP `Range` slices** with 256 KB `read1()` buffering and smooth EMA speed/ETA readout (bypasses YouTube's single-stream and `>= 10 MB` Range CDN throttling for **4–10 MB/s** right from 0%).
@@ -26,6 +27,10 @@ Native **Android** companion to [yt-cli-downloader](https://github.com/TusharKum
   - Adding playlist or batch items shows inline confirmation and **auto-scrolls** straight to the **Download Queue / Start Queue** controls.
   - Batch URL input (one link per line) updates queue cards and notifications to the **live video title** as soon as each video connects.
   - Per-item progress bar, percentage, speed/ETA, **Pause / Resume**, **Stop Queue**, and failure skipping with final summary.
+- **Bookmarks (`Saved` tab)**
+  - Bookmark any single video from **Download**, or save selected/whole playlists from **Queue → Playlist** (`Save Selected` / `Save All`).
+  - Displays **actual video titles** (persisted in `filesDir/bookmarks.json` with URL deduplication).
+  - Supports single or multi-select downloads with live progress bars, **Pause / Resume / Stop**, **Remove (N)** selected, single delete, and **Clear All** confirmation.
 - **Persistence & Resilience**
   - Saves Dark/Light theme, Developer mode, default Video/Audio mode, and up to **100 download history entries** across app restarts.
   - Live connectivity monitor with subtle offline banner and **Retry** actions on failed quality-check/download cards.
@@ -90,7 +95,7 @@ yt-downloader-android/
 - [x] **Stage 1** — Compose M3 foundation + Chaquopy `pytubefix 11.5.0` bridge
 - [x] **Stage 2** — Single video (MP4), standalone audio (MP3), Foreground Service, Share Intent
 - [x] **Stage 3** — Persistence (settings & download history), offline detection, retry & Pause/Resume
-- [x] **Stage 4** — Playlist preview/selective download, batch queue, live titles & progress bars, playlist share routing
+- [x] **Stage 4** — Playlist preview/selective download, batch queue, live titles & progress bars, playlist share routing, thumbnail preview & shimmer, and Bookmarks (`Saved` tab)
 - [ ] **Stage 5** — Open-source licenses screen, signed release APK, R8 shrinking & distribution packaging
 
 ---

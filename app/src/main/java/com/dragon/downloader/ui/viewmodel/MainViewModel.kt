@@ -6,7 +6,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dragon.downloader.bridge.ChaquopyPythonEngine
 import com.dragon.downloader.data.AppPreferences
+import com.dragon.downloader.data.BookmarkStore
 import com.dragon.downloader.data.NetworkMonitor
+import com.dragon.downloader.domain.model.BookmarkEntry
 import com.dragon.downloader.domain.model.BridgeResult
 import com.dragon.downloader.domain.model.DownloadMode
 import com.dragon.downloader.domain.model.DownloadStatus
@@ -36,6 +38,7 @@ class MainViewModel(
 ) : AndroidViewModel(application) {
 
     private val prefs = AppPreferences(application.applicationContext)
+    private val bookmarkStore = BookmarkStore(application.applicationContext)
     private val networkMonitor = NetworkMonitor(application.applicationContext)
     private val pythonEngine: PythonEngine = ChaquopyPythonEngine(application.applicationContext)
 
@@ -71,6 +74,34 @@ class MainViewModel(
 
     private val _history = MutableStateFlow(prefs.loadHistory())
     val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
+
+    // Bookmarks state
+    private val _bookmarks = MutableStateFlow(bookmarkStore.load())
+    val bookmarks: StateFlow<List<BookmarkEntry>> = _bookmarks.asStateFlow()
+
+    private val _selectedBookmarkIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedBookmarkIds: StateFlow<Set<String>> = _selectedBookmarkIds.asStateFlow()
+
+    private val _bookmarkMode = MutableStateFlow(prefs.defaultMode)
+    val bookmarkMode: StateFlow<DownloadMode> = _bookmarkMode.asStateFlow()
+
+    private val _bookmarkResolution = MutableStateFlow("720p")
+    val bookmarkResolution: StateFlow<String> = _bookmarkResolution.asStateFlow()
+
+    private val _activeBookmarkId = MutableStateFlow<String?>(null)
+    val activeBookmarkId: StateFlow<String?> = _activeBookmarkId.asStateFlow()
+
+    private val _isBookmarkBatchRunning = MutableStateFlow(false)
+    val isBookmarkBatchRunning: StateFlow<Boolean> = _isBookmarkBatchRunning.asStateFlow()
+
+    private val _bookmarkSummary = MutableStateFlow("")
+    val bookmarkSummary: StateFlow<String> = _bookmarkSummary.asStateFlow()
+
+    private val _bookmarkItemStatuses = MutableStateFlow<Map<String, String>>(emptyMap())
+    val bookmarkItemStatuses: StateFlow<Map<String, String>> = _bookmarkItemStatuses.asStateFlow()
+
+    @Volatile
+    private var stopBookmarkBatchRequested = false
 
     // Stage 4: Playlist & Batch Queue state
     private val _playlistUrl = MutableStateFlow("")
@@ -250,6 +281,164 @@ class MainViewModel(
 
     fun clearLogs() {
         DevLogger.clear()
+    }
+
+    // --- Bookmarks ---
+    fun toggleCurrentVideoBookmark() {
+        val info = (_streamState.value as? UiState.Success)?.data ?: return
+        val url = _urlInput.value.trim()
+        if (url.isBlank()) return
+        val existing = _bookmarks.value.any { it.url.trim() == url }
+        if (existing) {
+            _bookmarks.value = bookmarkStore.removeByUrl(url)
+            _bookmarkSummary.value = "Removed from bookmarks."
+        } else {
+            val (updated, _) = bookmarkStore.addMany(listOf(url to info.title))
+            _bookmarks.value = updated
+            _bookmarkSummary.value = "Bookmarked \"${info.title}\"."
+        }
+    }
+
+    fun bookmarkSelectedPlaylist(): Int {
+        val info = (_playlistState.value as? UiState.Success)?.data ?: return 0
+        val selected = _selectedPlaylistIds.value
+        val pairs = info.entries
+            .filter { it.videoId in selected }
+            .map { it.url to it.title }
+        if (pairs.isEmpty()) return 0
+        val (updated, added) = bookmarkStore.addMany(pairs)
+        _bookmarks.value = updated
+        _bookmarkSummary.value = if (added > 0) "Bookmarked $added new video${if (added == 1) "" else "s"}." else "Selected videos are already bookmarked."
+        return added
+    }
+
+    fun bookmarkWholePlaylist(): Int {
+        val info = (_playlistState.value as? UiState.Success)?.data ?: return 0
+        val pairs = info.entries.map { it.url to it.title }
+        if (pairs.isEmpty()) return 0
+        val (updated, added) = bookmarkStore.addMany(pairs)
+        _bookmarks.value = updated
+        _bookmarkSummary.value = if (added > 0) "Bookmarked $added new video${if (added == 1) "" else "s"}." else "All playlist videos are already bookmarked."
+        return added
+    }
+
+    fun toggleBookmarkSelection(id: String) {
+        val current = _selectedBookmarkIds.value
+        _selectedBookmarkIds.value = if (id in current) current - id else current + id
+    }
+
+    fun selectAllBookmarks() {
+        _selectedBookmarkIds.value = _bookmarks.value.map { it.id }.toSet()
+    }
+
+    fun clearBookmarkSelection() {
+        _selectedBookmarkIds.value = emptySet()
+    }
+
+    fun setBookmarkMode(mode: DownloadMode) {
+        _bookmarkMode.value = mode
+    }
+
+    fun setBookmarkResolution(resolution: String) {
+        _bookmarkResolution.value = resolution
+    }
+
+    fun removeBookmark(id: String) {
+        _bookmarks.value = bookmarkStore.removeById(id)
+        _selectedBookmarkIds.value = _selectedBookmarkIds.value - id
+        _bookmarkItemStatuses.value = _bookmarkItemStatuses.value - id
+    }
+
+    fun removeSelectedBookmarks() {
+        if (_isBookmarkBatchRunning.value) return
+        val ids = _selectedBookmarkIds.value
+        if (ids.isEmpty()) return
+        _bookmarks.value = bookmarkStore.removeByIds(ids)
+        _selectedBookmarkIds.value = emptySet()
+        _bookmarkItemStatuses.value = _bookmarkItemStatuses.value - ids
+        _bookmarkSummary.value = "Removed ${ids.size} selected bookmark${if (ids.size == 1) "" else "s"}."
+    }
+
+    fun clearAllBookmarks() {
+        if (_isBookmarkBatchRunning.value) return
+        bookmarkStore.clearAll()
+        _bookmarks.value = emptyList()
+        _selectedBookmarkIds.value = emptySet()
+        _bookmarkItemStatuses.value = emptyMap()
+        _bookmarkSummary.value = ""
+    }
+
+    fun downloadSingleBookmark(context: Context, entry: BookmarkEntry) {
+        runBookmarkDownloads(context, listOf(entry))
+    }
+
+    fun downloadSelectedBookmarks(context: Context) {
+        val selected = _selectedBookmarkIds.value
+        val entries = _bookmarks.value.filter { it.id in selected }
+        if (entries.isEmpty()) return
+        runBookmarkDownloads(context, entries)
+    }
+
+    private fun runBookmarkDownloads(context: Context, entries: List<BookmarkEntry>) {
+        if (_isBookmarkBatchRunning.value || _isQueueRunning.value) return
+        val appCtx = context.applicationContext
+        val mode = _bookmarkMode.value
+        val res = _bookmarkResolution.value
+        stopBookmarkBatchRequested = false
+        _isBookmarkBatchRunning.value = true
+
+        viewModelScope.launch {
+            var completed = 0
+            var failed = 0
+            for (entry in entries) {
+                if (stopBookmarkBatchRequested) break
+                _activeBookmarkId.value = entry.id
+                _bookmarkItemStatuses.value = _bookmarkItemStatuses.value + (entry.id to "Starting…")
+                DownloadController.update(DownloadStatus.Idle)
+
+                DownloadForegroundService.startDownload(
+                    context = appCtx,
+                    url = entry.url,
+                    mode = mode,
+                    resolution = res,
+                    itag = 0,
+                    titleHint = entry.title,
+                )
+
+                val terminal = DownloadController.status.first { status ->
+                    status is DownloadStatus.Completed ||
+                        status is DownloadStatus.Failed ||
+                        status is DownloadStatus.Cancelled
+                }
+
+                when (terminal) {
+                    is DownloadStatus.Completed -> {
+                        completed++
+                        _bookmarkItemStatuses.value = _bookmarkItemStatuses.value + (entry.id to "Saved to ${terminal.item.locationLabel}")
+                    }
+                    is DownloadStatus.Failed -> {
+                        failed++
+                        _bookmarkItemStatuses.value = _bookmarkItemStatuses.value + (entry.id to "Failed")
+                    }
+                    is DownloadStatus.Cancelled -> {
+                        stopBookmarkBatchRequested = true
+                        _bookmarkItemStatuses.value = _bookmarkItemStatuses.value + (entry.id to "Cancelled")
+                    }
+                    else -> Unit
+                }
+            }
+            _activeBookmarkId.value = null
+            _isBookmarkBatchRunning.value = false
+            _bookmarkSummary.value = when {
+                stopBookmarkBatchRequested -> "Stopped ($completed saved, $failed failed)."
+                else -> "Done: $completed saved, $failed failed."
+            }
+        }
+    }
+
+    fun stopBookmarkDownloads(context: Context) {
+        stopBookmarkBatchRequested = true
+        DownloadForegroundService.cancelDownload(context.applicationContext)
     }
 
     // --- Stage 4: Playlist & Batch Queue ---
@@ -496,12 +685,22 @@ class MainViewModel(
 
     fun resumeDownload(context: Context) {
         val pausedQueueItem = _queueItems.value.firstOrNull { it.status == QueueItemStatus.PAUSED }
+        val activeBm = _activeBookmarkId.value?.let { id -> _bookmarks.value.firstOrNull { it.id == id } }
         val fallback = pausedQueueItem?.let {
             ActiveJobParams(
                 jobId = it.id,
                 url = it.url,
                 mode = it.mode,
                 resolution = it.resolution,
+                itag = 0,
+                titleHint = it.title,
+            )
+        } ?: activeBm?.let {
+            ActiveJobParams(
+                jobId = it.id,
+                url = it.url,
+                mode = _bookmarkMode.value,
+                resolution = _bookmarkResolution.value,
                 itag = 0,
                 titleHint = it.title,
             )

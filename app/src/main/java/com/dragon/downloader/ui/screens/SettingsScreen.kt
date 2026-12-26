@@ -13,6 +13,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ fun SettingsScreen(
     developerMode: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
     onDeveloperModeChange: (Boolean) -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -79,11 +81,19 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 InfoLine("Version", BuildConfig.VERSION_NAME)
-                InfoLine("Stage", "Stage 4 — Playlist, Batch Queue & Pause/Resume")
+                InfoLine("Stage", "Stage 4 — Playlist, Queue, Thumbnails & Bookmarks")
                 InfoLine("Muxer / Audio", "Native MediaMuxer (MP4) • FFmpegKit Audio (MP3)")
                 InfoLine("Architecture", "arm64-v8a (minSdk 24, targetSdk 35)")
                 InfoLine("Python Runtime", "Chaquopy 17.2.0 • Python 3.11 • pytubefix 11.5.0")
             }
+        }
+
+        OutlinedButton(
+            onClick = onOpenDiagnostics,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Open Diagnostics & Python Check")
         }
     }
 }

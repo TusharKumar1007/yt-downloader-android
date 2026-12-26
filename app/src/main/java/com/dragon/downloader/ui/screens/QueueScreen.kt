@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -84,6 +85,8 @@ fun QueueScreen(
     onSelectAllPlaylist: () -> Unit,
     onClearPlaylistSelection: () -> Unit,
     onAddSelectedPlaylistToQueue: () -> Unit,
+    onBookmarkSelectedPlaylist: () -> Int = { 0 },
+    onBookmarkWholePlaylist: () -> Int = { 0 },
     onBatchTextChange: (String) -> Unit,
     onAddBatchLinksToQueue: () -> Unit,
     onQueueModeChange: (DownloadMode) -> Unit,
@@ -293,6 +296,40 @@ fun QueueScreen(
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Add ${selectedPlaylistIds.size} Selected to Queue")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val added = onBookmarkSelectedPlaylist()
+                                    lastQueueFeedback = if (added > 0) "Bookmarked $added selected video${if (added == 1) "" else "s"}" else "Already in bookmarks"
+                                },
+                                enabled = selectedPlaylistIds.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                            ) {
+                                Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save Selected", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val added = onBookmarkWholePlaylist()
+                                    lastQueueFeedback = if (added > 0) "Bookmarked $added playlist video${if (added == 1) "" else "s"}" else "Already in bookmarks"
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                            ) {
+                                Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save All", maxLines = 1)
+                            }
                         }
                         if (lastQueueFeedback.isNotBlank()) {
                             Text(

@@ -106,6 +106,13 @@ data class QueueItem(
     val detail: String = "",
 )
 
+data class BookmarkEntry(
+    val id: String,
+    val url: String,
+    val title: String,
+    val savedAtMs: Long,
+)
+
 enum class DownloadMode { VIDEO, AUDIO }
 
 sealed interface DownloadStatus {

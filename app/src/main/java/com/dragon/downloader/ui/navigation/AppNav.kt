@@ -1,12 +1,12 @@
 package com.dragon.downloader.ui.navigation
 
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -24,12 +24,15 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.dragon.downloader.ui.screens.BookmarksScreen
 import com.dragon.downloader.ui.screens.DiagnosticsScreen
 import com.dragon.downloader.ui.screens.DownloadScreen
 import com.dragon.downloader.ui.screens.HistoryScreen
 import com.dragon.downloader.ui.screens.QueueScreen
 import com.dragon.downloader.ui.screens.SettingsScreen
 import com.dragon.downloader.ui.viewmodel.MainViewModel
+
+private const val ROUTE_DIAGNOSTICS = "diagnostics"
 
 private enum class AppDestination(
     val route: String,
@@ -38,8 +41,8 @@ private enum class AppDestination(
 ) {
     Download("download", "Download", Icons.Rounded.Download),
     Queue("queue", "Queue", Icons.AutoMirrored.Rounded.PlaylistPlay),
+    Bookmarks("bookmarks", "Saved", Icons.Rounded.Bookmark),
     History("history", "History", Icons.Rounded.History),
-    Diagnostics("diagnostics", "Diag", Icons.Rounded.Science),
     Settings("settings", "Settings", Icons.Rounded.Settings),
 }
 
@@ -76,15 +79,23 @@ fun DragonApp(
     val queueItems by viewModel.queueItems.collectAsState()
     val isQueueRunning by viewModel.isQueueRunning.collectAsState()
     val queueSummary by viewModel.queueSummary.collectAsState()
+
+    val bookmarks by viewModel.bookmarks.collectAsState()
+    val selectedBookmarkIds by viewModel.selectedBookmarkIds.collectAsState()
+    val bookmarkMode by viewModel.bookmarkMode.collectAsState()
+    val bookmarkResolution by viewModel.bookmarkResolution.collectAsState()
+    val activeBookmarkId by viewModel.activeBookmarkId.collectAsState()
+    val isBookmarkBatchRunning by viewModel.isBookmarkBatchRunning.collectAsState()
+    val bookmarkSummary by viewModel.bookmarkSummary.collectAsState()
+    val bookmarkItemStatuses by viewModel.bookmarkItemStatuses.collectAsState()
+
     val openDownloadTabSignal by viewModel.openDownloadTabSignal.collectAsState()
     val openQueueTabSignal by viewModel.openQueueTabSignal.collectAsState()
 
     LaunchedEffect(openDownloadTabSignal) {
         if (openDownloadTabSignal > 0 && currentRoute != AppDestination.Download.route) {
             navController.navigate(AppDestination.Download.route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                 launchSingleTop = true
                 restoreState = true
             }
@@ -94,26 +105,25 @@ fun DragonApp(
     LaunchedEffect(openQueueTabSignal) {
         if (openQueueTabSignal > 0 && currentRoute != AppDestination.Queue.route) {
             navController.navigate(AppDestination.Queue.route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                 launchSingleTop = true
                 restoreState = true
             }
         }
     }
 
+    val isBookmarked = bookmarks.any { it.url.trim() == urlInput.trim() && urlInput.isNotBlank() }
+
     Scaffold(
         bottomBar = {
             NavigationBar {
                 AppDestination.entries.forEach { destination ->
                     NavigationBarItem(
-                        selected = currentRoute == destination.route,
+                        selected = currentRoute == destination.route ||
+                            (destination == AppDestination.Settings && currentRoute == ROUTE_DIAGNOSTICS),
                         onClick = {
                             navController.navigate(destination.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
-                                }
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true
                             }
@@ -140,6 +150,8 @@ fun DragonApp(
                     downloadStatus = downloadStatus,
                     developerMode = developerMode,
                     isOnline = isOnline,
+                    isBookmarked = isBookmarked,
+                    onToggleBookmark = viewModel::toggleCurrentVideoBookmark,
                     onUrlChange = viewModel::updateUrlInput,
                     onFillSample = viewModel::fillDownloadSampleUrl,
                     onModeChange = viewModel::setDownloadMode,
@@ -176,6 +188,8 @@ fun DragonApp(
                     onSelectAllPlaylist = viewModel::selectAllPlaylist,
                     onClearPlaylistSelection = viewModel::clearPlaylistSelection,
                     onAddSelectedPlaylistToQueue = viewModel::addSelectedPlaylistToQueue,
+                    onBookmarkSelectedPlaylist = viewModel::bookmarkSelectedPlaylist,
+                    onBookmarkWholePlaylist = viewModel::bookmarkWholePlaylist,
                     onBatchTextChange = viewModel::updateBatchText,
                     onAddBatchLinksToQueue = viewModel::addBatchLinksToQueue,
                     onQueueModeChange = viewModel::setQueueMode,
@@ -194,6 +208,41 @@ fun DragonApp(
                     onClearQueue = viewModel::clearQueue,
                 )
             }
+            composable(AppDestination.Bookmarks.route) {
+                BookmarksScreen(
+                    bookmarks = bookmarks,
+                    selectedIds = selectedBookmarkIds,
+                    downloadMode = bookmarkMode,
+                    downloadResolution = bookmarkResolution,
+                    activeBookmarkId = activeBookmarkId,
+                    isBatchRunning = isBookmarkBatchRunning,
+                    bookmarkSummary = bookmarkSummary,
+                    bookmarkItemStatuses = bookmarkItemStatuses,
+                    downloadStatus = downloadStatus,
+                    onToggleSelect = viewModel::toggleBookmarkSelection,
+                    onSelectAll = viewModel::selectAllBookmarks,
+                    onClearSelection = viewModel::clearBookmarkSelection,
+                    onModeChange = viewModel::setBookmarkMode,
+                    onResolutionChange = viewModel::setBookmarkResolution,
+                    onDownloadSingle = { entry ->
+                        onRequestNotificationPermission()
+                        viewModel.downloadSingleBookmark(context, entry)
+                    },
+                    onDownloadSelected = {
+                        onRequestNotificationPermission()
+                        viewModel.downloadSelectedBookmarks(context)
+                    },
+                    onPauseActive = { viewModel.pauseDownload(context) },
+                    onResumeActive = {
+                        onRequestNotificationPermission()
+                        viewModel.resumeDownload(context)
+                    },
+                    onCancelActive = { viewModel.stopBookmarkDownloads(context) },
+                    onRemoveBookmark = viewModel::removeBookmark,
+                    onRemoveSelected = viewModel::removeSelectedBookmarks,
+                    onClearAll = viewModel::clearAllBookmarks,
+                )
+            }
             composable(AppDestination.History.route) {
                 HistoryScreen(
                     history = history,
@@ -201,7 +250,18 @@ fun DragonApp(
                     onClearAll = viewModel::clearHistory,
                 )
             }
-            composable(AppDestination.Diagnostics.route) {
+            composable(AppDestination.Settings.route) {
+                SettingsScreen(
+                    darkTheme = darkTheme,
+                    developerMode = developerMode,
+                    onDarkThemeChange = viewModel::setDarkTheme,
+                    onDeveloperModeChange = viewModel::setDeveloperMode,
+                    onOpenDiagnostics = {
+                        navController.navigate(ROUTE_DIAGNOSTICS) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(ROUTE_DIAGNOSTICS) {
                 DiagnosticsScreen(
                     pythonState = pythonState,
                     metadataState = metadataState,
@@ -213,14 +273,6 @@ fun DragonApp(
                     onRunPing = viewModel::runPythonPing,
                     onFetchMetadata = viewModel::fetchVideoMetadata,
                     onClearLogs = viewModel::clearLogs,
-                )
-            }
-            composable(AppDestination.Settings.route) {
-                SettingsScreen(
-                    darkTheme = darkTheme,
-                    developerMode = developerMode,
-                    onDarkThemeChange = viewModel::setDarkTheme,
-                    onDeveloperModeChange = viewModel::setDeveloperMode,
                 )
             }
         }
