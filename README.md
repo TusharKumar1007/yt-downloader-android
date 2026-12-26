@@ -75,10 +75,6 @@ $env:DRAGON_KEY_PASSWORD = "YOUR_KEY_PASSWORD"
 ```
 Output: `app\build\outputs\apk\release\app-release.apk` (R8 minified & resource-shrunk, ~44.6 MB).
 
-### Updating `pytubefix`
-1. Bump `versionCode` / `versionName` and `install("pytubefix==NEW_VERSION")` in `app/build.gradle.kts`.
-2. Rebuild online with the **same `.jks` keystore** so existing users can update in place without losing bookmarks or history.
-
 ---
 
 ## Project Layout
