@@ -6,6 +6,18 @@ Native **Android** companion to [yt-cli-downloader](https://github.com/TusharKum
 
 ---
 
+## Screenshots
+
+| Download (Video) | Video Qualities | Audio (MP3) | Download Complete |
+| :---: | :---: | :---: | :---: |
+| ![Download Video](docs/screenshots/01-download-video.jpg) | ![Video Qualities](docs/screenshots/02-video-qualities.jpg) | ![Audio Qualities](docs/screenshots/03-audio-qualities.jpg) | ![Download Complete](docs/screenshots/04-download-complete.jpg) |
+
+| Queue & Playlists | History | Settings |
+| :---: | :---: | :---: |
+| ![Queue & Playlists](docs/screenshots/05-queue-playlist.jpg) | ![History](docs/screenshots/06-history.jpg) | ![Settings](docs/screenshots/07-settings.jpg) |
+
+---
+
 ## Features (v1.0.0)
 
 - **Single Video (MP4) Downloads**
@@ -61,7 +73,7 @@ Native **Android** companion to [yt-cli-downloader](https://github.com/TusharKum
 ```
 The generated debug APK is written to:
 ```text
-app\build\outputs\apk\debug\app-debug.apk
+app\build\outputs\apk\debug\Dragon-arm64-debug.apk
 ```
 
 ### Signed Release APK (GitHub Releases)
@@ -73,7 +85,7 @@ $env:DRAGON_KEY_ALIAS = "dragon"
 $env:DRAGON_KEY_PASSWORD = "YOUR_KEY_PASSWORD"
 .\gradlew.bat assembleRelease
 ```
-Output: `app\build\outputs\apk\release\app-release.apk` (R8 minified & resource-shrunk, ~44.6 MB).
+Output: `app\build\outputs\apk\release\Dragon-arm64.apk` (R8 minified & resource-shrunk, ~44.6 MB).
 
 ---
 

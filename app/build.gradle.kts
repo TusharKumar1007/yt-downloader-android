@@ -53,6 +53,20 @@ android {
         }
     }
 
+    applicationVariants.all {
+        val variantName = name
+        outputs.all {
+            val output = this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            if (output != null) {
+                output.outputFileName = when (variantName) {
+                    "release" -> "Dragon-arm64.apk"
+                    "debug" -> "Dragon-arm64-debug.apk"
+                    else -> "Dragon-arm64-$variantName.apk"
+                }
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
