@@ -24,17 +24,24 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
 
+    private val storagePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleShareIntent(intent)
+        requestStoragePermissionIfNeeded()
 
         setContent {
             val darkTheme by viewModel.darkTheme.collectAsState()
             DragonTheme(darkTheme = darkTheme) {
                 DragonApp(
                     viewModel = viewModel,
-                    onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
+                    onRequestNotificationPermission = {
+                        requestNotificationPermissionIfNeeded()
+                        requestStoragePermissionIfNeeded()
+                    },
                 )
             }
         }
@@ -66,6 +73,18 @@ class MainActivity : ComponentActivity() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun requestStoragePermissionIfNeeded() {
+        // Android 10+ (API 29+) uses Scoped Storage (MediaStore) and needs no storage permission.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
 }

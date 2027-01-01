@@ -1,11 +1,15 @@
 package com.dragon.downloader.storage
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
 
 data class ExportResult(
@@ -111,12 +115,26 @@ object MediaStoreExporter {
         isAudio: Boolean,
         folderLabel: String,
     ): ExportResult {
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) {
+            throw SecurityException(
+                "Storage permission is required on Android 9 and earlier. Please allow Storage permission in App Settings and try again."
+            )
+        }
         val rootDir = if (isAudio) {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
         } else {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         }
-        val targetDir = File(rootDir, APP_FOLDER).apply { mkdirs() }
+        val targetDir = File(rootDir, APP_FOLDER)
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            throw SecurityException(
+                "Could not create $folderLabel folder. Please allow Storage permission in App Settings and try again."
+            )
+        }
         val target = resolveUniqueFile(targetDir, displayName)
         sourceFile.copyTo(target, overwrite = false)
         MediaScannerConnection.scanFile(
@@ -125,8 +143,13 @@ object MediaStoreExporter {
             arrayOf(mimeType),
             null,
         )
+        val contentUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            target,
+        )
         return ExportResult(
-            contentUri = android.net.Uri.fromFile(target).toString(),
+            contentUri = contentUri.toString(),
             displayName = target.name,
             locationLabel = folderLabel,
             mimeType = mimeType,

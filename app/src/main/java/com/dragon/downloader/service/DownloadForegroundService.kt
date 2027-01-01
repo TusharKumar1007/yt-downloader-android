@@ -476,8 +476,13 @@ class DownloadForegroundService : Service() {
                     DownloadController.update(DownloadStatus.Cancelled())
                 } else {
                     DevLogger.e(TAG, "Download/mux/export failed", exc)
+                    val friendly = if (exc is SecurityException && !exc.message.isNullOrBlank()) {
+                        exc.message!!
+                    } else {
+                        "Could not finish saving the media file on this device."
+                    }
                     val err = AppError(
-                        userMessage = "Could not finish saving the media file on this device.",
+                        userMessage = friendly,
                         errorType = exc::class.java.simpleName,
                         techDetails = exc.stackTraceToString(),
                     )

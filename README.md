@@ -2,7 +2,7 @@
 
 Native **Android** companion to [yt-cli-downloader](https://github.com/TusharKumar1007/yt-cli-downloader), built with **Kotlin**, **Jetpack Compose (Material 3)**, and an embedded **Python 3.11** engine via **Chaquopy**.
 
-> **Status:** **v1.0.0 complete** — verified on Android 13 (`arm64-v8a`). Debug APK ~59.6 MB, R8-shrunk release APK ~44.6 MB.
+> **Status:** **v1.0.1** — verified on Android 9 & Android 13 (`arm64-v8a`). Debug APK ~59.6 MB, R8-shrunk release APK ~44.6 MB.
 
 ---
 
